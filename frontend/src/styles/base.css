@@ -208,7 +208,8 @@ main {
   *,
   *::before,
   *::after {
-    transition-duration: 0.01ms !important;
+    /* None, not a very short one: that would delay every change of size by a frame. */
+    transition: none !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
   }
