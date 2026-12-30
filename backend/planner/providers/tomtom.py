@@ -1,7 +1,10 @@
 """TomTom: truck routes and street addresses."""
 
 import logging
+import time
+from collections import deque
 from datetime import datetime
+from threading import Lock
 from urllib.parse import quote
 
 import numpy as np
@@ -19,9 +22,33 @@ EMPTY_TRUCK_LB = 35_000
 DETOUR_RADIUS_M = 25_000
 
 
+ROUTES_PER_SECOND = 5
+
+
+class Pace:
+    """Holds a request back until sending it keeps within the limit for any one second."""
+
+    # A little over a second, because requests can bunch up on the way there.
+    WINDOW_S = 1.1
+
+    def __init__(self, limit: int, clock=time.monotonic, sleep=time.sleep):
+        self._sent = deque(maxlen=limit)
+        self._clock, self._sleep, self._lock = clock, sleep, Lock()
+
+    def wait(self) -> None:
+        with self._lock:
+            now = self._clock()
+            full = len(self._sent) == self._sent.maxlen
+            turn = max(now, self._sent[0] + self.WINDOW_S) if full else now
+            self._sent.append(turn)
+        if turn > now:
+            self._sleep(turn - now)
+
+
 class TomTom:
     def __init__(self, api_key: str, session: requests.Session | None = None):
         self.api_key = api_key
+        self.pace = Pace(ROUTES_PER_SECOND)
         self.session = session or requests.Session()
 
     def routes(
@@ -44,6 +71,7 @@ class TomTom:
         }
         if departure > datetime.now(departure.tzinfo):
             params["departAt"] = departure.isoformat(timespec="seconds")
+        self.pace.wait()
         body = self._get(f"/routing/1/calculateRoute/{':'.join(stops)}/json", params, timeout=30)
         return [parse_route(route) for route in body.get("routes", [])]
 

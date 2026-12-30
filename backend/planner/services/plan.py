@@ -220,12 +220,12 @@ def build_corridor(plan_id: str, weather_source: WeatherSource, sample_storm):
 def find_routes(trip: Trip, provider: RouteProvider) -> list[RouteLine]:
     """Three distinct routes: the fastest, and detours to either side of the direct way.
 
-    They are asked for at the same moment, because each answer can take seconds. The routing
-    service's own alternatives take it several times longer to work out and are often the
-    same road, so they are only asked for, with wider detours, when three are not found.
+    They are asked for at the same moment, because each answer can take a second or more.
+    The routing service's own alternatives take it about four seconds and are often the
+    same road, so they are the last resort.
     """
     key = (
-        "routes3:"
+        "routes4:"
         + ":".join(f"{v:.4f}" for v in (*trip.origin.position, *trip.destination.position))
         + f":{trip.departure.timestamp() // 900:.0f}:{trip.load_lb:.0f}"
     )
@@ -233,29 +233,27 @@ def find_routes(trip: Trip, provider: RouteProvider) -> list[RouteLine]:
         return saved
 
     ask = (trip.origin.position, trip.destination.position, trip.departure, trip.load_lb)
-    direct = _direct(trip)
     with ThreadPoolExecutor(max_workers=5) as pool:
+
+        def detours(line: RouteLine, shares) -> list:
+            places = [via for share in shares for via in _beside(line, share)]
+            return [pool.submit(_optional, provider, ask, via=via) for via in places]
+
         main = pool.submit(provider.routes, *ask)
-        early = [
-            pool.submit(_optional, provider, ask, via=via)
-            for share in FIRST_DETOUR_SHARES
-            for via in _beside(direct, share)
-        ]
-        candidates = main.result()
+        early = detours(_direct(trip), FIRST_DETOUR_SHARES)
+        candidates = list(main.result())
         if not candidates:
             raise NoRoute
-        for found in early:
-            candidates += found.result()
+        candidates += [route for found in early for route in found.result()]
         chosen = pick_distinct(candidates)
         if len(chosen) < ROUTES_WANTED:
-            wider = [via for share in WIDER_DETOUR_SHARES for via in _beside(chosen[0], share)]
-            more = [pool.submit(_optional, provider, ask, via=via) for via in wider]
-            candidates += _optional(provider, ask, alternatives=4)
-            for found in more:
-                candidates += found.result()
-            chosen = pick_distinct(candidates)
+            wider = detours(chosen[0], WIDER_DETOUR_SHARES)
+            candidates += [route for found in wider for route in found.result()]
+            chosen = fill_up(pick_distinct(candidates), candidates)
     if len(chosen) < ROUTES_WANTED:
-        chosen = fill_up(chosen, candidates)
+        candidates += _optional(provider, ask, alternatives=4)
+        chosen = fill_up(pick_distinct(candidates), candidates)
+
     chosen = [line.thinned() for line in chosen]
     store.plans.set(key, chosen, ROUTES_KEEP_S)
     return chosen

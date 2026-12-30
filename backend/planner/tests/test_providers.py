@@ -8,7 +8,7 @@ import requests
 
 from planner.errors import NoRoute, RoutingUnavailable, WeatherLimit
 from planner.providers.open_meteo import OpenMeteo, parse_forecast
-from planner.providers.tomtom import TomTom, decode_polyline
+from planner.providers.tomtom import Pace, TomTom, decode_polyline
 
 
 class Answer:
@@ -126,3 +126,14 @@ def test_many_places_are_split_into_requests_and_kept_in_order():
 def test_the_rate_limit_is_recognised():
     with pytest.raises(WeatherLimit):
         OpenMeteo(Session(Answer({"error": True}, 429))).forecasts([(40, -90)], 0, 3600)
+
+
+def test_a_sixth_route_request_waits_for_its_turn():
+    waits = []
+    pace = Pace(5, clock=lambda: 100.0, sleep=waits.append)
+    for _ in range(5):
+        pace.wait()
+    assert waits == []
+    pace.wait()
+    pace.wait()
+    assert waits == pytest.approx([1.1, 1.1])
