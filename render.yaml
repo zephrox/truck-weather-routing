@@ -1,0 +1,38 @@
+# Render Blueprint: both services on the free plan.
+services:
+  - type: web
+    name: truck-weather-api
+    runtime: docker
+    plan: free
+    region: virginia
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: SECRET_KEY
+        generateValue: true
+      - key: TOMTOM_API_KEY
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      # Render adds a suffix when a name is taken, so the pattern allows for one.
+      - key: CORS_ALLOWED_ORIGIN_REGEX
+        value: ^https://truck-weather-routing[a-z0-9-]*\.onrender\.com$
+
+  - type: web
+    name: truck-weather-routing
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    envVars:
+      - key: VITE_API_URL
+        fromService:
+          type: web
+          name: truck-weather-api
+          envVarKey: RENDER_EXTERNAL_URL
+    headers:
+      - path: /assets/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
