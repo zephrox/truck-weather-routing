@@ -1,0 +1,109 @@
+"""TomTom: truck routes and street addresses."""
+
+import logging
+from datetime import datetime
+from urllib.parse import quote
+
+import numpy as np
+import requests
+
+from planner.domain.geo import METERS_PER_MILE, RouteLine
+from planner.errors import NoRoute, RoutingUnavailable
+
+logger = logging.getLogger(__name__)
+
+BASE_URL = "https://api.tomtom.com"
+POUNDS_PER_KILOGRAM = 2.20462
+EMPTY_TRUCK_LB = 35_000
+# A detour only has to pass near its point, so it never forces a truck onto a small road.
+DETOUR_RADIUS_M = 25_000
+
+
+class TomTom:
+    def __init__(self, api_key: str, session: requests.Session | None = None):
+        self.api_key = api_key
+        self.session = session or requests.Session()
+
+    def routes(
+        self, origin, destination, departure: datetime, load_lb: float, *, alternatives=0, via=None
+    ) -> list[RouteLine]:
+        """Truck routes between two (lat, lon) points. ``via`` bends the route past a point."""
+        stops = [_point(origin), _point(destination)]
+        if via is not None:
+            stops.insert(1, f"circle({via[0]:.5f},{via[1]:.5f},{DETOUR_RADIUS_M})")
+        params = {
+            "travelMode": "truck",
+            "vehicleCommercial": "true",
+            "vehicleWeight": round((load_lb + EMPTY_TRUCK_LB) / POUNDS_PER_KILOGRAM),
+            "routeType": "fastest",
+            "traffic": "true",
+            "maxAlternatives": alternatives,
+            "extendedRouteRepresentation": ["distance", "travelTime"],
+        }
+        if departure > datetime.now(departure.tzinfo):
+            params["departAt"] = departure.isoformat(timespec="seconds")
+        body = self._get(f"/routing/1/calculateRoute/{':'.join(stops)}/json", params, timeout=30)
+        return [parse_route(route) for route in body.get("routes", [])]
+
+    def addresses(self, query: str, limit: int = 5) -> list[dict]:
+        body = self._get(
+            f"/search/2/geocode/{quote(query, safe='')}.json",
+            {"countrySet": "US", "limit": limit},
+            timeout=6,
+        )
+        return [
+            {
+                "label": result["address"]["freeformAddress"],
+                "lat": result["position"]["lat"],
+                "lon": result["position"]["lon"],
+            }
+            for result in body.get("results", [])
+            if result.get("address", {}).get("freeformAddress")
+        ]
+
+    def _get(self, path: str, params: dict, timeout: int) -> dict:
+        if not self.api_key:
+            logger.error("TOMTOM_API_KEY is not set")
+            raise RoutingUnavailable("Live routing is not set up on this server yet.")
+        try:
+            response = self.session.get(
+                BASE_URL + path, params={**params, "key": self.api_key}, timeout=timeout
+            )
+        except requests.RequestException as error:
+            # The exception text holds the full address with the key, so only its type is logged.
+            logger.warning("TomTom request failed: %s", type(error).__name__)
+            raise RoutingUnavailable from None
+        if response.ok:
+            return response.json()
+
+        code = _error_code(response)
+        logger.warning("TomTom answered %s %s", response.status_code, code)
+        if code in ("NO_ROUTE_FOUND", "MAP_MATCHING_FAILURE"):
+            raise NoRoute
+        raise RoutingUnavailable
+
+
+def _point(place) -> str:
+    return f"{place[0]:.5f},{place[1]:.5f}"
+
+
+def _error_code(response) -> str:
+    try:
+        return response.json()["detailedError"]["code"]
+    except (ValueError, KeyError, TypeError):
+        return ""
+
+
+def parse_route(route: dict) -> RouteLine:
+    points = [point for leg in route["legs"] for point in leg["points"]]
+    progress = route["progress"]
+    index = np.array([p["pointIndex"] for p in progress])
+    every = np.arange(len(points))
+    meters = np.interp(every, index, [p["distanceInMeters"] for p in progress])
+    seconds = np.interp(every, index, [p["travelTimeInSeconds"] for p in progress])
+    return RouteLine(
+        lat=np.array([p["latitude"] for p in points]),
+        lon=np.array([p["longitude"] for p in points]),
+        miles=meters / METERS_PER_MILE,
+        seconds=seconds,
+    )

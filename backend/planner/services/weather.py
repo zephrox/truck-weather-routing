@@ -1,0 +1,74 @@
+"""Forecasts through the cache, so nearby checkpoints and repeat searches share calls."""
+
+import time
+from dataclasses import dataclass
+
+from django.core.cache import cache
+
+from planner.domain.forecast import HOUR, Forecast
+from planner.errors import WeatherLimit, WeatherUnavailable
+
+FRESH_S = 30 * 60
+KEEP_S = 6 * HOUR
+
+Point = tuple[float, float]
+
+
+def lookup_point(lat: float, lon: float) -> Point:
+    """Rounded to 0.1 degrees, about 7 miles. Weather models are not finer than this."""
+    return round(float(lat), 1), round(float(lon), 1)
+
+
+@dataclass(frozen=True)
+class WeatherResult:
+    forecasts: dict[Point, Forecast]
+    oldest: float  # unix time of the oldest forecast used
+    stale: bool
+
+
+def get_forecasts(
+    points: set[Point], start: float, end: float, provider, *, use_cache: bool = True
+) -> WeatherResult:
+    """Forecasts for every point from start to end.
+
+    When the weather service fails, a forecast up to six hours old is used instead, and the
+    page is told its age. A point with neither is an error, never a guess.
+    """
+    now = time.time()
+    # One hour more on each side: a reading needs the hour before and the hour after it.
+    first = int(start // HOUR) * HOUR - HOUR
+    last = int(end // HOUR) * HOUR + 2 * HOUR
+
+    if not use_cache:
+        ordered = sorted(points)
+        fetched = provider.forecasts(ordered, first, last)
+        return WeatherResult(dict(zip(ordered, fetched, strict=True)), now, stale=False)
+
+    keys = {_key(point): point for point in points}
+    saved = {
+        keys[key]: entry
+        for key, entry in cache.get_many(keys).items()
+        if entry[1].covers(first + HOUR, last - HOUR)
+    }
+    needed = sorted(p for p in points if p not in saved or now - saved[p][0] > FRESH_S)
+    stale = False
+    if needed:
+        try:
+            fetched = provider.forecasts(needed, first, last)
+        except (WeatherLimit, WeatherUnavailable):
+            if any(point not in saved for point in needed):
+                raise
+            stale = True
+        else:
+            fresh = {p: (now, f) for p, f in zip(needed, fetched, strict=True)}
+            cache.set_many({_key(p): entry for p, entry in fresh.items()}, KEEP_S)
+            saved |= fresh
+    return WeatherResult(
+        forecasts={point: saved[point][1] for point in points},
+        oldest=min((saved[p][0] for p in points), default=now),
+        stale=stale,
+    )
+
+
+def _key(point: Point) -> str:
+    return f"wx1:{point[0]:.1f}:{point[1]:.1f}"
