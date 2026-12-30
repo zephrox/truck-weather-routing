@@ -1,0 +1,9 @@
+Django==5.2.20
+djangorestframework==3.18.3
+django-cors-headers==4.9.0
+gunicorn==27.0.1
+numpy==2.6.0
+redis==8.2.1
+requests==2.34.2
+tzdata==2026.6
+tzfpy==2.2.0
