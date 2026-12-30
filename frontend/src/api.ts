@@ -59,12 +59,27 @@ async function planTrip(trip: TripRequest, signal: AbortSignal): Promise<Plan> {
   }
 }
 
+const findPlaces = (query: string, signal: AbortSignal) =>
+  request<{ places: Place[] }>(`/places?q=${encodeURIComponent(query)}`, { signal }).then(
+    (body) => body.places,
+  );
+
+/** The best match for an end of the trip that was typed but not picked from the list. */
+async function resolvePlace(
+  end: Place | string,
+  field: "origin" | "destination",
+  signal: AbortSignal,
+): Promise<Place> {
+  if (typeof end !== "string") return end;
+  const [place] = await findPlaces(end, signal);
+  if (place) return place;
+  throw new ApiError("no_match", `No match for “${end}”. Add the state, or a full address.`, field);
+}
+
 export const api = {
   wake: () => request<{ status: string }>("/health"),
-  places: (query: string, signal: AbortSignal) =>
-    request<{ places: Place[] }>(`/places?q=${encodeURIComponent(query)}`, { signal }).then(
-      (body) => body.places,
-    ),
+  places: findPlaces,
+  resolvePlace,
   plan: planTrip,
   sample: (signal: AbortSignal) => request<Plan>("/plans/sample", { signal }),
   corridor: (planId: string, signal: AbortSignal) =>

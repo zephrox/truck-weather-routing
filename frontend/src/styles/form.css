@@ -94,6 +94,11 @@
   color: var(--text-quiet);
 }
 
+.suggestions-wait {
+  padding: 12px 14px;
+  color: var(--text-quiet);
+}
+
 .segments {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

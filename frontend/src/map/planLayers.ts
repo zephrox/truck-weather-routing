@@ -1,11 +1,19 @@
 import type { FeatureCollection, LineString, Point } from "geojson";
-import type { CanvasSource, GeoJSONSource, Map as MapLibre } from "maplibre-gl";
-import { LEVELS } from "../lib/risk";
+import type {
+  CanvasSource,
+  FilterSpecification,
+  GeoJSONSource,
+  Map as MapLibre,
+} from "maplibre-gl";
+import { LEVELS, severity, worstCheckpoint } from "../lib/risk";
 import { positionAtMile, sliceTrack, stretches } from "../lib/track";
 import type { Corridor, Plan, Route, RouteId } from "../types";
 import type { HeatmapPainter } from "./heatmap";
+import { basemap } from "./style";
 
 const CASING = "#0a1626";
+/** The first layer of map names. The heatmap goes under it, so towns stay readable in a storm. */
+export const HEATMAP_BELOW = "interstate-names";
 const EMPTY: FeatureCollection = { type: "FeatureCollection", features: [] };
 
 const levelColors = [
@@ -110,7 +118,7 @@ export function showHeatmap(map: MapLibre, corridor: Corridor, painter: HeatmapP
       source: "heatmap",
       paint: { "raster-resampling": "linear", "raster-fade-duration": 0 },
     },
-    "routes-casing",
+    HEATMAP_BELOW,
   );
 }
 
@@ -138,36 +146,76 @@ export function planBounds(plan: Plan): [[number, number], [number, number]] {
   ];
 }
 
-/** Where to put a route's letter: the spot furthest from the other routes and from its chip. */
-export function labelPosition(route: Route, others: Route[], avoidMile: number): [number, number] {
-  const rivals = others.flatMap((other) => samples(other, 40));
-  const candidates = samples(route, 30).filter(
-    ({ mile }) =>
-      mile > route.length_mi * 0.08 &&
-      mile < route.length_mi * 0.92 &&
-      Math.abs(mile - avoidMile) > route.length_mi * 0.12,
-  );
-  let best = candidates[0];
-  let furthest = -1;
-  for (const candidate of candidates) {
-    let nearest = Number.POSITIVE_INFINITY;
-    for (const { at } of rivals) {
-      nearest = Math.min(
-        nearest,
-        Math.hypot(at[0] - candidate.at[0], (at[1] - candidate.at[1]) * 1.3),
-      );
-    }
-    if (nearest > furthest) {
-      furthest = nearest;
-      best = candidate;
-    }
-  }
-  return best.at;
+interface Box {
+  x: number;
+  y: number;
+  halfWidth: number;
+  halfHeight: number;
 }
 
-function samples(route: Route, count: number) {
-  return Array.from({ length: count + 1 }, (_, i) => {
-    const mile = (route.length_mi * i) / count;
-    return { mile, at: positionAtMile(route.track, mile) };
+const TILE_PX = 512;
+const LETTER = { halfWidth: 17, halfHeight: 17 };
+
+/**
+ * Where to put each route's letter: as far as it can be from the other routes, without covering
+ * a weather label, a place name or another letter at the zoom the plan opens with.
+ */
+export function placeLetters(plan: Plan, zoom: number): Record<RouteId, [number, number]> {
+  const across = (TILE_PX * 2 ** zoom) / 360;
+  const down = across / Math.cos((plan.origin.lat * Math.PI) / 180);
+  const point = ([lon, lat]: [number, number]) => ({ x: lon * across, y: -lat * down });
+
+  const taken: Box[] = [plan.origin, plan.destination].flatMap(({ label, lon, lat }) => {
+    const { x, y } = point([lon, lat]);
+    const name = { x, y: y + 24, halfWidth: 5 * label.split(",")[0].length, halfHeight: 12 };
+    return [{ x, y, halfWidth: 17, halfHeight: 17 }, name];
   });
+  for (const route of plan.routes) {
+    const worst = worstCheckpoint(route);
+    if (severity(worst.level) < 2) continue;
+    const { x, y } = point([worst.lon, worst.lat]);
+    taken.push({ x, y: y - 26, halfWidth: 50, halfHeight: 17 });
+  }
+
+  const placed = {} as Record<RouteId, [number, number]>;
+  for (const route of plan.routes) {
+    const rivals = plan.routes
+      .filter((other) => other !== route)
+      .flatMap((other) => samples(other, 60).map(point));
+    let best: { at: [number, number]; box: Box; score: number } | null = null;
+    for (const at of samples(route, 60).slice(4, -4)) {
+      const { x, y } = point(at);
+      const box = { x, y: y - 22, ...LETTER };
+      const nearest = Math.min(...rivals.map((other) => Math.hypot(other.x - x, other.y - y)));
+      const score = nearest - 1000 * taken.filter((other) => overlaps(box, other)).length;
+      if (!best || score > best.score) best = { at, box, score };
+    }
+    if (!best) continue;
+    placed[route.id] = best.at;
+    taken.push(best.box);
+  }
+  return placed;
+}
+
+const overlaps = (a: Box, b: Box) =>
+  Math.abs(a.x - b.x) < a.halfWidth + b.halfWidth &&
+  Math.abs(a.y - b.y) < a.halfHeight + b.halfHeight;
+
+const samples = (route: Route, count: number) =>
+  Array.from({ length: count + 1 }, (_, i) =>
+    positionAtMile(route.track, (route.length_mi * i) / count),
+  );
+
+/** The trip's two ends have their own labels, so the map leaves out its names for them. */
+export function hideDuplicateNames(map: MapLibre, plan: Plan) {
+  const ends = [plan.origin, plan.destination].map(({ label }) => label.split(",")[0]);
+  // The place list says "New York City" where the map says "New York".
+  const names = [...ends, ...ends.map((name) => name.replace(/ City$/, ""))];
+  const name = ["coalesce", ["get", "name:en"], ["get", "name"]];
+  for (const id of ["city-names", "town-names"]) {
+    const layer = basemap.layers.find((item) => item.id === id);
+    if (!layer || !("filter" in layer) || !map.getLayer(id)) continue;
+    const others = ["!", ["in", name, ["literal", names]]];
+    map.setFilter(id, ["all", layer.filter, others] as unknown as FilterSpecification);
+  }
 }

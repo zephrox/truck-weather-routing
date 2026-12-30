@@ -1,4 +1,5 @@
-import { cityOnly, duration, miles, milesCell, timeOfDay, wallClock, weekday } from "../lib/format";
+import { cityOnly, dayAndTime, duration, miles, milesCell, wallClock } from "../lib/format";
+import { riskNote } from "../lib/verdict";
 import type { Level, Plan, Route, RouteId, Rule } from "../types";
 import { Strip } from "./Strip";
 import { HourMarks, HourSlider } from "./Timeline";
@@ -44,26 +45,26 @@ const viaText = (route: Route) =>
 function outcome(route: Route): string {
   if (route.blocked) return "Do not travel";
   if (route.lacks_data) return "Too little forecast";
-  const arrival = wallClock(route.arrival);
-  return `Arrives ${weekday(arrival)} ${timeOfDay(arrival)}`;
+  return `Arrives ${dayAndTime(wallClock(route.arrival))}`;
 }
 
-/** How the trip ends, beside the bar, or below it when a long drive leaves no room. */
-function StripNote({ route, seconds }: { route: Route; seconds: number }) {
-  const share = Math.min(1, route.duration_s / seconds);
+const behindFastest = (route: Route, fastest: number) =>
+  route.duration_s - fastest >= 60 ? `+${duration(route.duration_s - fastest)}` : "";
+
+/** The weather behind a route's risk. */
+function Why({ route }: { route: Route }) {
+  const { level, text } = riskNote(route);
   return (
-    <span
-      className={route.blocked ? "strip-note blocked" : "strip-note"}
-      data-below={share > 0.6 || undefined}
-      style={{ left: `${share * 100}%` }}
-    >
-      {outcome(route)}
+    <span className="why" title={text}>
+      <span className={`dot risk-${level}`} aria-hidden />
+      <span>{text}</span>
     </span>
   );
 }
 
 export function RouteTable({ plan, selected, onSelect }: Props) {
   const { decided_by, route_id, compared_with } = plan.recommendation;
+  const fastest = Math.min(...plan.routes.map((route) => route.duration_s));
   return (
     <div className="route-table">
       <table>
@@ -103,7 +104,10 @@ export function RouteTable({ plan, selected, onSelect }: Props) {
               </th>
               <td>
                 <Strip route={route} seconds={plan.slider_hours * 3600} />
-                <StripNote route={route} seconds={plan.slider_hours * 3600} />
+                <p className="strip-note">
+                  <span className={route.blocked ? "blocked" : undefined}>{outcome(route)}</span>
+                  <Why route={route} />
+                </p>
               </td>
               {COLUMNS.map(({ rule, value, bad }) => {
                 const decides =
@@ -116,6 +120,9 @@ export function RouteTable({ plan, selected, onSelect }: Props) {
                     data-decides={decides || undefined}
                   >
                     {value(route)}
+                    {rule === "travel_time" && (
+                      <small>{behindFastest(route, fastest) || "Fastest"}</small>
+                    )}
                   </td>
                 );
               })}
@@ -130,6 +137,7 @@ export function RouteTable({ plan, selected, onSelect }: Props) {
 
 /** The same comparison for a phone: one block per route, with the bar across the full width. */
 export function RouteList({ plan, selected, onSelect }: Props) {
+  const fastest = Math.min(...plan.routes.map((route) => route.duration_s));
   return (
     <ol className="route-list" aria-label="Routes compared, best first">
       {inOrder(plan).map((route) => (
@@ -142,12 +150,16 @@ export function RouteList({ plan, selected, onSelect }: Props) {
             <span className="route-list-name">
               <strong>Route {route.id}</strong> {viaText(route)}
             </span>
-            <span className="route-list-time">{duration(route.duration_s)}</span>
+            <span className="route-list-time">
+              {duration(route.duration_s)}
+              <small>{behindFastest(route, fastest) || "Fastest"}</small>
+            </span>
             <Strip route={route} seconds={route.duration_s} />
             <span className={route.blocked ? "route-list-note blocked" : "route-list-note"}>
               {outcome(route)}
             </span>
             <span className="route-list-miles">{worstMiles(route)}</span>
+            <Why route={route} />
           </button>
         </li>
       ))}

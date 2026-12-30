@@ -6,6 +6,7 @@ import { ForecastControls, HourMarks, HourSlider, Legend } from "./components/Ti
 import { TripForm } from "./components/TripForm";
 import { Verdict } from "./components/Verdict";
 import { cityOnly, dayAndTime, wallClock, whole } from "./lib/format";
+import { DEFAULT_INTERVAL, DEFAULT_LOAD_LB, tomorrowMorning } from "./lib/trips";
 import { PHONE, useMedia } from "./lib/useMedia";
 import { usePlan } from "./lib/usePlan";
 import { useServerWake } from "./lib/useServerWake";
@@ -16,7 +17,7 @@ const RouteMap = lazy(() => import("./components/RouteMap"));
 
 export function App() {
   const phone = useMedia(PHONE);
-  const awake = useServerWake();
+  const server = useServerWake();
   const state = usePlan();
   const { plan, selected } = state;
   const [editing, setEditing] = useState(false);
@@ -35,7 +36,9 @@ export function App() {
         <div hidden={summarised}>
           <TripForm
             plan={plan}
+            requested={state.requested}
             loading={state.loading}
+            serverStarting={server === "starting"}
             error={state.error}
             onPrepare={state.prepare}
             onCompare={state.compare}
@@ -61,10 +64,19 @@ export function App() {
         <Verdict
           plan={plan}
           loading={state.loading}
-          serverAwake={awake}
+          serverStarting={server === "starting"}
           error={state.error}
           onRetry={state.retry}
           onSample={state.loadSample}
+          onExample={({ origin, destination }) =>
+            state.compare({
+              origin,
+              destination,
+              departure: tomorrowMorning(),
+              load_lb: DEFAULT_LOAD_LB,
+              interval_mi: DEFAULT_INTERVAL,
+            })
+          }
         />
         {plan && route && selected && (
           <section className="comparison" aria-label="Route comparison" aria-busy={state.loading}>

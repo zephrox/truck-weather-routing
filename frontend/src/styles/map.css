@@ -211,6 +211,13 @@
   color: inherit;
 }
 
+/* One line, even on a phone. */
+.map .maplibregl-ctrl-attrib-inner {
+  font-size: 0.75rem;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
 .map .maplibregl-ctrl-attrib-button {
   filter: invert(1);
   background-color: transparent;

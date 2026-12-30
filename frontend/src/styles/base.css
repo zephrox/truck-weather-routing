@@ -199,7 +199,8 @@ main {
 
   .app[data-ready="false"] .stage {
     position: relative;
-    height: 38dvh;
+    height: 22dvh;
+    min-height: 170px;
   }
 }
 

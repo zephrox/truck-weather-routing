@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
 import { expandRuns } from "../map/heatmap";
+import { placeLetters } from "../map/planLayers";
 import type { Checkpoint, Level, Plan, Route, RouteId, TripRequest } from "../types";
 import { addHours, dayAndTime, duration, milesCell, wallClock } from "./format";
 import { Preparer } from "./prepare";
 import { interpolate, positionAtTime, sliceTrack, stretches } from "./track";
-import { causeText, verdictFor } from "./verdict";
+import { causeText, riskNote, verdictFor } from "./verdict";
 
 const track = {
   coordinates: [
@@ -147,7 +148,41 @@ describe("wording", () => {
     });
     const { title, reason } = verdictFor(plan({}, [fastest, route("B", { duration_s: 12900 })]));
     expect(title).toBe("Take Route B");
-    expect(reason).toBe("No Severe miles, against 150 on Route A. Takes 1 h 5 min longer.");
+    expect(reason).toBe("No Severe miles, against 150 on Route A, which is 1 h 5 min faster.");
+  });
+  it("says what the faster route would cost when only the average differs", () => {
+    const miles = (moderate: number) => ({ ...route("A").miles_by_level, moderate });
+    const reason = (ours: number) =>
+      verdictFor(
+        plan({ decided_by: "average_risk" }, [
+          route("A", { average_risk: 0.19, miles_by_level: miles(75) }),
+          route("B", { duration_s: 12720, miles_by_level: miles(ours) }),
+        ]),
+      ).reason;
+    expect(reason(0)).toBe(
+      "Lowest risk overall. Route A is 1 h 2 min faster, but has 75 Moderate miles.",
+    );
+    expect(reason(25)).toContain("75 Moderate miles, against 25.");
+  });
+  it("gives the worst weather on a route, with its place and time", () => {
+    const snow = { cause: "snow" as const, snow_in_hr: 1.3 };
+    const checkpoints = [
+      checkpoint("low", 0, 10),
+      checkpoint("high", 10, 20, { ...snow, snow_in_hr: 1.1 }),
+      checkpoint("high", 20, 30, { ...snow, near: { label: "Topeka, KS", miles: 22 } }),
+      checkpoint("moderate", 30, 40, { cause: "wind", wind_mph: 34 }),
+    ];
+    expect(riskNote(route("A", { checkpoints }))).toEqual({
+      level: "high",
+      text: "1.3 in/hr snow 22 mi from Topeka, Mon 2:07 PM",
+    });
+    expect(riskNote(route("A")).text).toBe("Low risk all the way");
+  });
+  it("does not call a route low risk when part of its forecast is missing", () => {
+    const partly = route("A", {
+      miles_by_level: { ...route("A").miles_by_level, low: 60, unknown: 40 },
+    });
+    expect(riskNote(partly)).toEqual({ level: "unknown", text: "No forecast for 40 mi" });
   });
   it("names what blocks the trip", () => {
     const block = checkpoint("no_travel", 0, 100, {
@@ -242,5 +277,46 @@ describe("weather from the browser", () => {
       url.includes("open-meteo") ? answer({}, 429) : answer(refusal, 503),
     );
     await expect(api.plan(trip, new AbortController().signal)).rejects.toThrow("Limit reached.");
+  });
+});
+
+describe("the first visit", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const signal = new AbortController().signal;
+  const found = { label: "Denver, CO", lat: 39.7, lon: -105 };
+
+  it("matches a city that was typed but not picked", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ places: [found] })));
+    expect(await api.resolvePlace("Denver", "destination", signal)).toEqual(found);
+    expect(await api.resolvePlace(found, "destination", signal)).toBe(found);
+  });
+  it("points at the field when nothing matches", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ places: [] })));
+    await expect(api.resolvePlace("Denvr", "origin", signal)).rejects.toMatchObject({
+      field: "origin",
+      message: "No match for “Denvr”. Add the state, or a full address.",
+    });
+  });
+});
+
+describe("the map", () => {
+  it("keeps a route's letter clear of the weather labels", () => {
+    // Three parallel roads, close together, each with a label in the middle.
+    const roads = (["A", "B", "C"] as const).map((id, i) => {
+      const lat = 41 - i * 0.6;
+      const coordinates: [number, number][] = [
+        [-88, lat],
+        [-104, lat],
+      ];
+      return route(id, {
+        track: { coordinates, miles: [0, 100], seconds: [0, 9000] },
+        checkpoints: [checkpoint("severe", 0, 100, { lat, lon: -96, cause: "wind", wind_mph: 40 })],
+      });
+    });
+    const zoom = 4;
+    const across = (512 * 2 ** zoom) / 360;
+    for (const [lon] of Object.values(placeLetters(plan({}, roads), zoom))) {
+      expect(Math.abs(lon + 96) * across).toBeGreaterThan(60);
+    }
   });
 });

@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../api";
 import type { Corridor, Plan, RouteId, TripRequest } from "../types";
 import { clock } from "./clock";
-import { Preparer } from "./prepare";
+import { type Answer, Preparer } from "./prepare";
+import type { TripDraft } from "./trips";
 
-type Request = { kind: "trip"; trip: TripRequest } | { kind: "sample" };
+type Request = { kind: "trip"; trip: TripDraft } | { kind: "sample" };
 
 const unexpected = () => new ApiError("server_error", "Something went wrong. Try again.");
 
@@ -14,6 +15,7 @@ export function usePlan() {
   const [corridor, setCorridor] = useState<Corridor | null>(null);
   const [selected, setSelected] = useState<RouteId | null>(null);
   const [loading, setLoading] = useState(false);
+  const [requested, setRequested] = useState<TripDraft | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [heatmapError, setHeatmapError] = useState<string | null>(null);
   const running = useRef<AbortController | null>(null);
@@ -43,7 +45,19 @@ export function usePlan() {
       setError(null);
       setHeatmapError(null);
       try {
-        const answer = request.kind === "trip" ? preparer.take(request.trip, signal) : null;
+        let answer: Answer | null = null;
+        if (request.kind === "trip") {
+          setRequested(request.trip);
+          const { trip } = request;
+          const [origin, destination] = await Promise.all([
+            api.resolvePlace(trip.origin, "origin", signal),
+            api.resolvePlace(trip.destination, "destination", signal),
+          ]);
+          if (signal.aborted) return;
+          const complete = { ...trip, origin, destination };
+          last.current = { kind: "trip", trip: complete };
+          answer = preparer.take(complete, signal);
+        }
         const result = await (answer?.plan ?? api.sample(signal));
         if (signal.aborted) return;
         clock.reset(result.slider_hours);
@@ -75,6 +89,8 @@ export function usePlan() {
     selected,
     select: setSelected,
     loading,
+    /** What the current or last trip was asked with, so the form can show it. */
+    requested,
     error,
     heatmapError,
     /** Starts planning before Compare is pressed, unless this trip is already on screen. */
@@ -85,7 +101,7 @@ export function usePlan() {
       },
       [preparer],
     ),
-    compare: useCallback((trip: TripRequest) => send({ kind: "trip", trip }), [send]),
+    compare: useCallback((trip: TripDraft) => send({ kind: "trip", trip }), [send]),
     loadSample: useCallback(() => send({ kind: "sample" }), [send]),
     retry: useCallback(() => {
       if (last.current) send(last.current);

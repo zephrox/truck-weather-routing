@@ -6,24 +6,31 @@ interface Props {
   label: string;
   value: Place | null;
   error?: string;
-  onChange: (place: Place | null) => void;
+  /** The free server may still be waking, so suggestions can take a while. */
+  serverStarting: boolean;
+  /** Called with the text on every key press, and with the place once one is chosen. */
+  onChange: (value: Place | string) => void;
 }
 
 const TYPING_PAUSE_MS = 180;
 
 /** A text box with suggestions, following the standard combobox keyboard pattern. */
-export function PlaceField({ label, value, error, onChange }: Props) {
+export function PlaceField({ label, value, error, serverStarting, onChange }: Props) {
   const id = useId();
   const [text, setText] = useState(value?.label ?? "");
   const [places, setPlaces] = useState<Place[] | null>(null);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const typed = useRef(false);
+  const focused = useRef(false);
+  const choose = useRef<(place: Place) => void>(() => {});
 
   useEffect(() => {
     if (value) {
       typed.current = false;
       setText(value.label);
+      setPlaces(null);
+      setOpen(false);
     }
   }, [value]);
 
@@ -36,6 +43,8 @@ export function PlaceField({ label, value, error, onChange }: Props) {
     const timer = setTimeout(() => {
       api.places(text, controller.signal).then(
         (found) => {
+          // The driver has moved on, so a match that arrives late is taken as chosen.
+          if (!focused.current && found.length) return choose.current(found[0]);
           setPlaces(found);
           setActive(0);
         },
@@ -50,7 +59,7 @@ export function PlaceField({ label, value, error, onChange }: Props) {
     };
   }, [text]);
 
-  const choose = (place: Place) => {
+  choose.current = (place: Place) => {
     typed.current = false;
     setText(place.label);
     setOpen(false);
@@ -66,10 +75,11 @@ export function PlaceField({ label, value, error, onChange }: Props) {
       setActive((active + step + places.length) % places.length);
     } else if (event.key === "Enter") {
       event.preventDefault();
-      choose(places[active]);
+      choose.current(places[active]);
     } else if (event.key === "Escape") setOpen(false);
   };
 
+  const waiting = open && serverStarting && places === null && text.trim().length >= 2;
   const listed = open && places !== null;
   return (
     <div className="field place-field">
@@ -91,13 +101,17 @@ export function PlaceField({ label, value, error, onChange }: Props) {
           typed.current = true;
           setText(event.target.value);
           setOpen(true);
-          if (value) onChange(null);
+          onChange(event.target.value);
         }}
-        onFocus={(event) => event.target.select()}
+        onFocus={(event) => {
+          focused.current = true;
+          event.target.select();
+        }}
         onBlur={() => {
+          focused.current = false;
           setOpen(false);
           // Leaving the box with a clear match typed counts as choosing it.
-          if (typed.current && places?.length) choose(places[active]);
+          if (typed.current && places?.length) choose.current(places[active]);
         }}
         onKeyDown={onKeyDown}
       />
@@ -119,7 +133,7 @@ export function PlaceField({ label, value, error, onChange }: Props) {
               aria-selected={index === active}
               onMouseDown={(event) => event.preventDefault()}
               onMouseEnter={() => setActive(index)}
-              onClick={() => choose(place)}
+              onClick={() => choose.current(place)}
             >
               {place.label}
             </div>
@@ -129,7 +143,12 @@ export function PlaceField({ label, value, error, onChange }: Props) {
           )}
         </div>
       )}
-      {error && (
+      {waiting && (
+        <p className="suggestions suggestions-wait" role="status">
+          The server is starting. Keep going, and your city will be matched when it is ready.
+        </p>
+      )}
+      {error && !waiting && !listed && (
         <p className="field-error" id={`${id}-error`}>
           {error}
         </p>

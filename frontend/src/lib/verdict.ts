@@ -1,5 +1,6 @@
-import type { Checkpoint, Plan, Route } from "../types";
+import type { Checkpoint, Level, Plan, Route } from "../types";
 import { cityOnly, dayAndTime, duration, timeOfDay, wallClock, whole } from "./format";
+import { levelName, severity, worstCheckpoint } from "./risk";
 
 export interface Verdict {
   title: string;
@@ -29,6 +30,40 @@ export function causeText(checkpoint: Checkpoint, loadLb: number): string {
   }
 }
 
+/** Why a route has the risk it has, in one line: its worst weather, where, and when. */
+export function riskNote(route: Route): { level: Level; text: string } {
+  const worst = worstCheckpoint(route);
+  if (severity(worst.level) < 1) {
+    const missing = route.miles_by_level.unknown;
+    return missing
+      ? { level: "unknown", text: `No forecast for ${whole(missing)} mi` }
+      : { level: "low", text: "Low risk all the way" };
+  }
+  const reading =
+    worst.cause === "wind"
+      ? `${Math.round(worst.wind_mph ?? 0)} mph wind`
+      : worst.cause === "snow"
+        ? `${worst.snow_in_hr?.toFixed(1)} in/hr snow`
+        : `${worst.rain_in_hr?.toFixed(2)} in/hr rain`;
+  const city = cityOnly(worst.near.label);
+  const place = worst.near.miles <= 15 ? `near ${city}` : `${worst.near.miles} mi from ${city}`;
+  return { level: worst.level, text: `${reading} ${place}, ${dayAndTime(wallClock(worst.eta))}` };
+}
+
+/** What taking the faster route would mean: the worst level it has more of. */
+function tradeOff(best: Route, other: Route): string {
+  const saved = `Route ${other.id} is ${duration(best.duration_s - other.duration_s)} faster`;
+  for (const level of ["severe", "high", "moderate"] as const) {
+    const [theirs, ours] = [other.miles_by_level[level], best.miles_by_level[level]].map(
+      Math.round,
+    );
+    if (theirs <= ours) continue;
+    const against = ours ? `, against ${whole(ours)}` : "";
+    return `${saved}, but has ${whole(theirs)} ${levelName(level)} miles${against}.`;
+  }
+  return `${saved}, at a slightly higher average risk.`;
+}
+
 function timeAgainst(best: Route, other: Route, subject = ""): string {
   const seconds = best.duration_s - other.duration_s;
   if (subject) return seconds > 60 ? `${subject} takes ${duration(seconds)} longer.` : "";
@@ -39,16 +74,24 @@ function timeAgainst(best: Route, other: Route, subject = ""): string {
 function reasonFor(plan: Plan, best: Route, other: Route): string {
   const name = `Route ${other.id}`;
   const time = timeAgainst(best, other);
+  const slower = best.duration_s - other.duration_s;
+  const against = (miles: number) =>
+    slower >= 60
+      ? `against ${whole(miles)} on ${name}, which is ${duration(slower)} faster.`
+      : `against ${whole(miles)} on ${name}. ${time}`;
   switch (plan.recommendation.decided_by) {
     case "no_travel":
       return `${name} meets No Travel weather. ${timeAgainst(best, other, `Route ${best.id}`)}`.trim();
     case "missing_data":
       return `${name} is missing too much of its forecast. ${timeAgainst(best, other, `Route ${best.id}`)}`.trim();
     case "severe_miles":
-      return `${count(best.miles_by_level.severe)} Severe miles, against ${whole(other.miles_by_level.severe)} on ${name}. ${time}`;
+      return `${count(best.miles_by_level.severe)} Severe miles, ${against(other.miles_by_level.severe)}`;
     case "high_miles":
-      return `${count(best.miles_by_level.high)} High miles, against ${whole(other.miles_by_level.high)} on ${name}. ${time}`;
+      return `${count(best.miles_by_level.high)} High miles, ${against(other.miles_by_level.high)}`;
     case "average_risk":
+      if (best.duration_s - other.duration_s >= 60) {
+        return `Lowest risk overall. ${tradeOff(best, other)}`;
+      }
       return `Average risk of ${best.average_risk?.toFixed(2)}, against ${other.average_risk?.toFixed(2)} on ${name}. ${time}`;
     default: {
       const saved = other.duration_s - best.duration_s;

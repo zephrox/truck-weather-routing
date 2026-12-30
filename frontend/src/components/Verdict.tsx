@@ -1,27 +1,37 @@
 import { TriangleAlert } from "lucide-react";
 import type { ApiError } from "../api";
+import { EXAMPLES } from "../lib/trips";
 import { verdictFor } from "../lib/verdict";
-import type { Plan } from "../types";
+import type { Place, Plan } from "../types";
 
 interface Props {
   plan: Plan | null;
   loading: boolean;
-  serverAwake: boolean;
+  serverStarting: boolean;
   error: ApiError | null;
   onRetry: () => void;
   onSample: () => void;
+  onExample: (trip: { origin: Place; destination: Place }) => void;
 }
 
 /** The answer. It also carries the first visit, the wait, and anything that went wrong. */
-export function Verdict({ plan, loading, serverAwake, error, onRetry, onSample }: Props) {
+export function Verdict({
+  plan,
+  loading,
+  serverStarting,
+  error,
+  onRetry,
+  onSample,
+  onExample,
+}: Props) {
   if (loading) {
     return (
       <section className="verdict" aria-busy="true">
-        <h2>{serverAwake ? "Comparing routes" : "Starting the server"}</h2>
+        <h2>{serverStarting ? "Starting the server" : "Comparing routes"}</h2>
         <p role="status">
-          {serverAwake
-            ? "Finding three truck routes and reading the forecast for each arrival time."
-            : "It sleeps when nobody is using it. This can take up to a minute."}
+          {serverStarting
+            ? "It sleeps when nobody is using it. This can take up to a minute, then your routes appear."
+            : "Finding three truck routes and reading the forecast for each arrival time."}
         </p>
         <div className="progress" aria-hidden />
       </section>
@@ -51,11 +61,25 @@ export function Verdict({ plan, loading, serverAwake, error, onRetry, onSample }
           Enter a trip to compare three truck routes against the weather each will meet, hour by
           hour.
         </p>
-        <div className="verdict-actions">
-          <button type="button" className="button quiet" onClick={onSample}>
-            See a sample storm
-          </button>
-        </div>
+        <ul className="examples" aria-label="Trips to try">
+          {EXAMPLES.map((trip) => (
+            <li key={trip.name}>
+              <button type="button" onClick={() => onExample(trip)}>
+                {trip.name} <span>live forecast</span>
+              </button>
+            </li>
+          ))}
+          <li>
+            <button type="button" onClick={onSample}>
+              Sample storm <span>every risk level</span>
+            </button>
+          </li>
+        </ul>
+        {serverStarting && (
+          <p className="server-note" role="status">
+            The server is starting, which can take up to a minute. You can already enter a trip.
+          </p>
+        )}
       </section>
     );
   }

@@ -12,13 +12,16 @@ import { CloudRain, Snowflake, Truck, Wind } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { clock } from "../lib/clock";
+import { severity, worstCheckpoint } from "../lib/risk";
 import { positionAtTime } from "../lib/track";
 import { PHONE, useMedia } from "../lib/useMedia";
 import { HeatmapPainter } from "../map/heatmap";
 import {
   addPlanLayers,
+  HEATMAP_BELOW,
+  hideDuplicateNames,
   hideHeatmap,
-  labelPosition,
+  placeLetters,
   planBounds,
   refreshHeatmap,
   selectRoute,
@@ -50,6 +53,7 @@ export default function RouteMap({ plan, corridor, selected, onSelect }: Props) 
   const container = useRef<HTMLDivElement>(null);
   const [map, setMap] = useState<MapLibre | null>(null);
   const [opened, setOpened] = useState<Checkpoint | null>(null);
+  const [letters, setLetters] = useState<Partial<Record<RouteId, [number, number]>>>({});
 
   useEffect(() => {
     if (!container.current) return;
@@ -94,8 +98,14 @@ export default function RouteMap({ plan, corridor, selected, onSelect }: Props) 
     if (!map || !plan || !selected) return;
     setOpened(null);
     showRoutes(map, plan, selected);
-    map.fitBounds(planBounds(plan), {
-      padding: viewPadding(map),
+    hideDuplicateNames(map, plan);
+    // The map has just given up some room to the results.
+    map.resize();
+    const bounds = planBounds(plan);
+    const padding = viewPadding(map);
+    setLetters(placeLetters(plan, map.cameraForBounds(bounds, { padding })?.zoom ?? 5));
+    map.fitBounds(bounds, {
+      padding,
       duration: REDUCED_MOTION() ? 0 : 700,
     });
     return () => hideHeatmap(map);
@@ -142,7 +152,6 @@ export default function RouteMap({ plan, corridor, selected, onSelect }: Props) 
   }, [map, plan, selected]);
 
   const route = plan?.routes.find(({ id }) => id === selected);
-
   return (
     <div className="map">
       <div ref={container} className="map-canvas" />
@@ -163,7 +172,7 @@ export default function RouteMap({ plan, corridor, selected, onSelect }: Props) 
               key={item.id}
               map={map}
               route={item}
-              others={plan.routes.filter((other) => other !== item)}
+              letterAt={letters[item.id]}
               selected={item.id === selected}
               onSelect={onSelect}
               onOpen={(checkpoint) => {
@@ -202,7 +211,7 @@ async function showOutline(map: MapLibre) {
   if (map.getSource("outline")) return;
   map.setPaintProperty("land", "background-color", outline.water);
   map.addSource("outline", { type: "geojson", data });
-  const below = map.getLayer("heatmap") ? "heatmap" : "routes-casing";
+  const below = map.getLayer("heatmap") ? "heatmap" : HEATMAP_BELOW;
   map.addLayer(
     {
       id: "outline-land",
@@ -234,31 +243,17 @@ function PlaceMarker({ map, label, at }: { map: MapLibre; label: string; at: [nu
   );
 }
 
-const SEVERITY = { low: 0, moderate: 1, high: 2, severe: 3, no_travel: 4, unknown: -1 };
-
-/** The checkpoint that explains a route best: its worst level, and the strongest reading there. */
-function worstCheckpoint(route: Route): Checkpoint {
-  const strength = (c: Checkpoint) =>
-    SEVERITY[c.level] * 1000 +
-    (c.cause === "wind"
-      ? (c.wind_mph ?? 0)
-      : c.cause === "snow"
-        ? (c.snow_in_hr ?? 0) * 10
-        : (c.rain_in_hr ?? 0) * 40);
-  return route.checkpoints.reduce((a, b) => (strength(b) > strength(a) ? b : a));
-}
-
 function RouteMarkers({
   map,
   route,
-  others,
+  letterAt,
   selected,
   onSelect,
   onOpen,
 }: {
   map: MapLibre;
   route: Route;
-  others: Route[];
+  letterAt?: [number, number];
   selected: boolean;
   onSelect: (id: RouteId) => void;
   onOpen: (checkpoint: Checkpoint) => void;
@@ -266,8 +261,7 @@ function RouteMarkers({
   const phone = useMedia(PHONE);
   const worst = worstCheckpoint(route);
   // A small screen has room for the chosen route's reading, and for any route that is blocked.
-  const showChip = SEVERITY[worst.level] >= 2 && (!phone || selected || route.blocked);
-  const at = labelPosition(route, others, worst.mile);
+  const showChip = severity(worst.level) >= 2 && (!phone || selected || route.blocked);
   const reading =
     worst.cause === "wind"
       ? { Icon: Wind, text: `${Math.round(worst.wind_mph ?? 0)} mph` }
@@ -276,17 +270,19 @@ function RouteMarkers({
         : { Icon: CloudRain, text: `${worst.rain_in_hr} in/hr` };
   return (
     <>
-      <MapMarker map={map} at={at} offset={[0, -22]}>
-        <button
-          type="button"
-          className="route-letter"
-          aria-pressed={selected}
-          aria-label={`Show Route ${route.id}`}
-          onClick={() => onSelect(route.id)}
-        >
-          {route.id}
-        </button>
-      </MapMarker>
+      {letterAt && (
+        <MapMarker map={map} at={letterAt} offset={[0, -22]}>
+          <button
+            type="button"
+            className="route-letter"
+            aria-pressed={selected}
+            aria-label={`Show Route ${route.id}`}
+            onClick={() => onSelect(route.id)}
+          >
+            {route.id}
+          </button>
+        </MapMarker>
+      )}
       {showChip && (
         <MapMarker map={map} at={[worst.lon, worst.lat]} anchor="bottom" offset={[0, -10]}>
           <button
