@@ -36,8 +36,10 @@ PLAN_KEEP_S = 2 * HOUR
 ROUTES_KEEP_S = 15 * 60
 MAX_WEATHER_LOOKUPS = 500
 # How far to the side of the direct way a detour goes, as a share of the trip length.
-FIRST_DETOUR_SHARE = 0.15
-MORE_DETOUR_SHARES = (0.10, 0.20)
+FIRST_DETOUR_SHARES = (0.10, 0.15)
+WIDER_DETOUR_SHARES = (0.20, 0.30)
+# Beyond this the alternatives are nearly always the same road, and take seconds to work out.
+ALTERNATIVES_UP_TO_MI = 600
 
 LONG_DRIVE_H = 11
 LEGAL_LOAD_LB = 45_000
@@ -127,6 +129,7 @@ class SavedPlan:
     departure: float
     load_lb: float
     sample: bool
+    visitor_weather: dict | None
 
 
 def zone_at(lat: float, lon: float) -> ZoneInfo:
@@ -139,6 +142,7 @@ def build_plan(
     weather_source: WeatherSource,
     *,
     sample_lines: list[RouteLine] | None = None,
+    visitor_weather: dict | None = None,
 ) -> Plan:
     """A live plan, or the sample when its saved routes are given. The sample is never cached."""
     watch = Stopwatch()
@@ -157,7 +161,14 @@ def build_plan(
 
     departure = trip.departure.timestamp()
     end = departure + max(HOURS * HOUR, *(line.duration_s for line in lines))
-    weather = get_forecasts(points, departure, end, weather_source, use_cache=not sample)
+    weather = get_forecasts(
+        points,
+        departure,
+        end,
+        weather_source,
+        use_cache=not sample,
+        from_visitor=visitor_weather,
+    )
     watch.lap("weather")
 
     routes = []
@@ -178,15 +189,15 @@ def build_plan(
         sample=sample,
         timings=watch.laps,
     )
-    saved = SavedPlan(lines, sorted(points), departure, trip.load_lb, sample)
-    store.plans.set(f"plan2:{plan.id}", saved, PLAN_KEEP_S)
+    saved = SavedPlan(lines, sorted(points), departure, trip.load_lb, sample, visitor_weather)
+    store.plans.set(f"plan3:{plan.id}", saved, PLAN_KEEP_S)
     watch.lap("risk")
     return plan
 
 
 def build_corridor(plan_id: str, weather_source: WeatherSource, sample_storm):
     """The heatmap for a plan: its grid and the risk level of every cell for 49 hours."""
-    saved: SavedPlan | None = store.plans.get(f"plan2:{plan_id}")
+    saved: SavedPlan | None = store.plans.get(f"plan3:{plan_id}")
     if saved is None:
         raise PlanExpired
     end = saved.departure + HOURS * HOUR
@@ -196,6 +207,7 @@ def build_corridor(plan_id: str, weather_source: WeatherSource, sample_storm):
         end,
         sample_storm(saved.departure) if saved.sample else weather_source,
         use_cache=not saved.sample,
+        from_visitor=saved.visitor_weather,
     )
     grid = build_grid(saved.lines)
     levels = hourly_levels(
@@ -211,8 +223,8 @@ def build_corridor(plan_id: str, weather_source: WeatherSource, sample_storm):
 def find_routes(trip: Trip, provider: RouteProvider) -> list[RouteLine]:
     """Three distinct routes: the service's own alternatives, and detours to either side.
 
-    Alternatives on a long trip are nearly always the same road, so two detours are asked
-    for at the same moment rather than after waiting to find that out.
+    Everything is asked for at the same moment, because each answer can take seconds. Five
+    requests at once is also the routing service's limit.
     """
     key = (
         "routes3:"
@@ -224,9 +236,15 @@ def find_routes(trip: Trip, provider: RouteProvider) -> list[RouteLine]:
 
     ask = (trip.origin.position, trip.destination.position, trip.departure, trip.load_lb)
     detour = partial(_detour, provider, ask)
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        main = pool.submit(provider.routes, *ask, alternatives=4)
-        early = [pool.submit(detour, via) for via in _beside(_direct(trip), FIRST_DETOUR_SHARE)]
+    direct = _direct(trip)
+    alternatives = 4 if direct.length_mi <= ALTERNATIVES_UP_TO_MI else 0
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        main = pool.submit(provider.routes, *ask, alternatives=alternatives)
+        early = [
+            pool.submit(detour, via)
+            for share in FIRST_DETOUR_SHARES
+            for via in _beside(direct, share)
+        ]
         candidates = main.result()
         if not candidates:
             raise NoRoute
@@ -234,7 +252,7 @@ def find_routes(trip: Trip, provider: RouteProvider) -> list[RouteLine]:
             candidates += found.result()
         chosen = pick_distinct(candidates)
         if len(chosen) < ROUTES_WANTED:
-            more = [via for share in MORE_DETOUR_SHARES for via in _beside(chosen[0], share)]
+            more = [via for share in WIDER_DETOUR_SHARES for via in _beside(chosen[0], share)]
             for found in pool.map(detour, more):
                 candidates += found
             chosen = pick_distinct(candidates)

@@ -1,3 +1,4 @@
+import { fetchWeather, type VisitorWeather, type WeatherRequest } from "./lib/visitorWeather";
 import type { Corridor, Place, Plan, TripRequest } from "./types";
 
 const BASE = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
@@ -7,6 +8,7 @@ export class ApiError extends Error {
     readonly code: string,
     message: string,
     readonly field: string | null = null,
+    readonly weatherRequest: WeatherRequest | null = null,
   ) {
     super(message);
   }
@@ -31,7 +33,30 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     detail?.code ?? "server_error",
     detail?.message ?? "Something went wrong on the server. Try again.",
     detail?.field ?? null,
+    body?.weather_request ?? null,
   );
+}
+
+const sendTrip = (trip: TripRequest, signal: AbortSignal, weather?: VisitorWeather) =>
+  request<Plan>("/plans", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...trip, weather }),
+    signal,
+  });
+
+/** Plans a trip. If the server cannot reach the weather service, this browser does. */
+async function planTrip(trip: TripRequest, signal: AbortSignal): Promise<Plan> {
+  try {
+    return await sendTrip(trip, signal);
+  } catch (problem) {
+    if (!(problem instanceof ApiError) || !problem.weatherRequest) throw problem;
+    const weather = await fetchWeather(problem.weatherRequest, signal).catch(() => null);
+    signal.throwIfAborted();
+    // The server's own message explains it best when neither could be reached.
+    if (!weather) throw problem;
+    return sendTrip(trip, signal, weather);
+  }
 }
 
 export const api = {
@@ -40,13 +65,7 @@ export const api = {
     request<{ places: Place[] }>(`/places?q=${encodeURIComponent(query)}`, { signal }).then(
       (body) => body.places,
     ),
-  plan: (trip: TripRequest, signal: AbortSignal) =>
-    request<Plan>("/plans", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(trip),
-      signal,
-    }),
+  plan: planTrip,
   sample: (signal: AbortSignal) => request<Plan>("/plans/sample", { signal }),
   corridor: (planId: string, signal: AbortSignal) =>
     request<Corridor>(`/plans/${planId}/corridor`, { signal }),

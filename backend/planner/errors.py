@@ -30,12 +30,18 @@ class RoutingUnavailable(PlannerError):
     message = "The routing service did not answer. Your trip details are still here, so try again."
 
 
-class WeatherUnavailable(PlannerError):
+class WeatherError(PlannerError):
+    """The forecast could not be read from here. ``request`` lets the browser read it instead."""
+
+    request: dict | None = None
+
+
+class WeatherUnavailable(WeatherError):
     code, status = "weather_unavailable", 502
     message = "The weather service did not answer. Your trip details are still here, so try again."
 
 
-class WeatherLimit(PlannerError):
+class WeatherLimit(WeatherError):
     code, status = "weather_limit", 503
     message = "The free weather service has reached its limit. Wait a minute, then try again."
 
@@ -57,7 +63,10 @@ def _first_error(detail) -> tuple[str | None, str]:
 
 def exception_handler(exc, context):
     if isinstance(exc, PlannerError):
-        return _response(exc.code, exc.message, exc.status, exc.field)
+        response = _response(exc.code, exc.message, exc.status, exc.field)
+        if isinstance(exc, WeatherError) and exc.request:
+            response.data["weather_request"] = exc.request
+        return response
     if isinstance(exc, ValidationError):
         field, message = _first_error(exc.detail)
         return _response("invalid_trip", message, 400, field)

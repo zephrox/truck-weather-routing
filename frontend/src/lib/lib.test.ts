@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "../api";
 import { expandRuns } from "../map/heatmap";
-import type { Checkpoint, Level, Plan, Route, RouteId } from "../types";
+import type { Checkpoint, Level, Plan, Route, RouteId, TripRequest } from "../types";
 import { addHours, dayAndTime, duration, milesCell, wallClock } from "./format";
 import { Preparer } from "./prepare";
 import { interpolate, positionAtTime, sliceTrack, stretches } from "./track";
@@ -208,5 +209,38 @@ describe("planning ahead", () => {
     await Promise.resolve();
     preparer.take(trip, never);
     expect(start).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("weather from the browser", () => {
+  const trip = { departure: "2027-01-04T06:00", load_lb: 1, interval_mi: 25 } as TripRequest;
+  const points = Array.from({ length: 150 }, (_, i) => [40, -90 - i / 100] as [number, number]);
+  const refusal = {
+    error: { code: "weather_limit", message: "Limit reached.", field: null },
+    weather_request: { points, start: 1_798_700_400, end: 1_798_704_000 },
+  };
+  const place = { hourly: { time: [1, 2], rain: [0, 0] }, hourly_units: { rain: "inch" } };
+  const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("fetches what the server could not, then sends the trip again", async () => {
+    let sent = 0;
+    const fake = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (!url.includes("open-meteo")) return sent++ ? answer({ id: "ok" }) : answer(refusal, 503);
+      const count = new URL(url).searchParams.get("latitude")?.split(",").length ?? 0;
+      return answer(Array(count).fill(place));
+    });
+    vi.stubGlobal("fetch", fake);
+    expect(await api.plan(trip, new AbortController().signal)).toEqual({ id: "ok" });
+    const last = JSON.parse(fake.mock.lastCall?.[1]?.body as string);
+    expect(last.weather.points).toEqual(points);
+    expect(last.weather.places).toHaveLength(150);
+    expect(last.weather.places[0].hourly).toEqual({ time: [1], rain: [0, 0] });
+  });
+  it("shows the server's message when the browser is refused too", async () => {
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.includes("open-meteo") ? answer({}, 429) : answer(refusal, 503),
+    );
+    await expect(api.plan(trip, new AbortController().signal)).rejects.toThrow("Limit reached.");
   });
 });

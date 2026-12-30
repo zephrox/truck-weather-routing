@@ -83,7 +83,7 @@ def test_detours_fill_in_when_alternatives_are_missing():
     assert [line.duration_s for line in found] == [
         line.duration_s for line in (fastest, north, south)
     ]
-    assert None in provider.calls and len(provider.calls) == 3
+    assert None in provider.calls and len(provider.calls) == 5
 
 
 def test_two_routes_are_reported_when_no_third_exists():

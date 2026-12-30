@@ -50,6 +50,7 @@ class OpenMeteo:
             logger.warning("Open-Meteo request failed: %s", type(error).__name__)
             raise WeatherUnavailable from None
         if response.status_code == 429:
+            logger.warning("Open-Meteo limit: %s", response.text[:200])
             raise WeatherLimit
         if not response.ok:
             logger.warning("Open-Meteo answered %s %s", response.status_code, response.text[:200])

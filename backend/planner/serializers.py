@@ -9,8 +9,10 @@ from rest_framework import serializers
 from .domain.checkpoints import DEFAULT_INTERVAL_MI, INTERVALS_MI
 from .domain.corridor import HOURS
 from .domain.risk import UNKNOWN, RiskLevel
+from .providers.open_meteo import VARIABLES, parse_forecast
 from .services.places import nearest_city
-from .services.plan import Place, Plan, PlannedRoute, Trip
+from .services.plan import MAX_WEATHER_LOOKUPS, Place, Plan, PlannedRoute, Trip
+from .services.weather import lookup_point
 
 LEVEL_NAMES = {
     UNKNOWN: "unknown",
@@ -21,6 +23,7 @@ LEVEL_NAMES = {
     RiskLevel.NO_TRAVEL: "no_travel",
 }
 MAX_DAYS_AHEAD = 7
+MAX_FORECAST_HOURS = 24 * 16
 LATE_BY = timedelta(minutes=15)
 STRONG_GUST_MPH = 45
 CITY_REACH_MI = 15
@@ -34,6 +37,27 @@ class PlaceSerializer(serializers.Serializer):
     lon = serializers.FloatField(min_value=-125.1, max_value=-66.8)
 
     default_error_messages = {"required": "Choose a place from the list."}
+
+
+class VisitorWeatherField(serializers.Field):
+    """Forecasts the visitor's browser read from Open-Meteo, in that service's own shape."""
+
+    default_error_messages = {"invalid": "The forecast sent by the browser could not be read."}
+
+    def to_internal_value(self, data):
+        try:
+            points, places = data["points"], data["places"]
+            if not len(points) == len(places) <= MAX_WEATHER_LOOKUPS:
+                self.fail("invalid")
+            hours = {len(place["hourly"][name]) for place in places for name in VARIABLES}
+            if len(hours) != 1 or not 0 < max(hours) <= MAX_FORECAST_HOURS:
+                self.fail("invalid")
+            return {
+                lookup_point(lat, lon): parse_forecast(place)
+                for (lat, lon), place in zip(points, places, strict=True)
+            }
+        except (KeyError, TypeError, ValueError, IndexError, OverflowError):
+            self.fail("invalid")
 
 
 class TripSerializer(serializers.Serializer):
@@ -53,6 +77,7 @@ class TripSerializer(serializers.Serializer):
         },
     )
     interval_mi = serializers.ChoiceField(choices=INTERVALS_MI, default=DEFAULT_INTERVAL_MI)
+    weather = VisitorWeatherField(required=False)
 
     def validate_load_lb(self, value):
         if not math.isfinite(value):

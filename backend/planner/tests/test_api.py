@@ -5,6 +5,7 @@ import pytest
 from django.test import Client
 
 from planner import views
+from planner.errors import WeatherLimit
 
 from .helpers import FakeRoutes, FakeWeather, straight_route
 
@@ -92,3 +93,48 @@ def test_cities_are_suggested_largest_first(client):
 
 def test_the_sample_is_labelled(client):
     assert client.get("/api/plans/sample").json()["sample"] is True
+
+
+def answer_from_browser(request, wind=40, **changes):
+    """What Open-Meteo gives the visitor's browser for the points the server asked for."""
+    hours = (request["end"] - request["start"]) // 3600 + 1
+    hourly = {
+        "time": [request["start"] + 3600 * i for i in range(hours)],
+        "wind_speed_10m": [wind] * hours,
+        "wind_gusts_10m": [50] * hours,
+        "rain": [0] * hours,
+        "showers": [0] * hours,
+        "snowfall": [0] * hours,
+    }
+    units = {name: "inch" for name in ("rain", "showers", "snowfall")}
+    place = {"hourly": hourly | changes, "hourly_units": units}
+    return {"points": request["points"], "places": [place] * len(request["points"])}
+
+
+def test_the_browser_can_fetch_the_forecast_when_the_server_is_refused(client, monkeypatch):
+    refused = FakeWeather(error=WeatherLimit())
+    monkeypatch.setattr(views, "open_meteo", lambda: refused)
+    departure = local_time(days=1)
+    response = compare(client, departure=departure)
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "weather_limit"
+
+    weather = answer_from_browser(response.json()["weather_request"])
+    plan = compare(client, departure=departure, weather=weather)
+    assert plan.status_code == 200
+    assert plan.json()["routes"][0]["worst_level"] == "severe"  # 40 mph with 42,000 lb
+    heatmap = client.get(f"/api/plans/{plan.json()['id']}/corridor")
+    assert heatmap.status_code == 200
+
+    # One visitor's answer is never used for anyone else.
+    assert compare(client, departure=departure).status_code == 503
+
+
+@pytest.mark.parametrize(
+    "changes", [{"rain": [0]}, {"wind_speed_10m": ["a"]}, {"snowfall": None}, {"time": []}]
+)
+def test_a_broken_forecast_from_the_browser_is_refused(client, monkeypatch, changes):
+    monkeypatch.setattr(views, "open_meteo", lambda: FakeWeather(error=WeatherLimit()))
+    request = compare(client).json()["weather_request"]
+    response = compare(client, weather=answer_from_browser(request, **changes))
+    assert response.status_code == 400

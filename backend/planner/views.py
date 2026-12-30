@@ -45,7 +45,12 @@ class PlanView(APIView):
     def post(self, request):
         serializer = TripSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        plan = build_plan(serializer.validated_data["trip"], tomtom(), open_meteo())
+        plan = build_plan(
+            serializer.validated_data["trip"],
+            tomtom(),
+            open_meteo(),
+            visitor_weather=serializer.validated_data.get("weather"),
+        )
         # Browsers show these stages in their network panel.
         stages = ", ".join(f"{name};dur={ms:.0f}" for name, ms in plan.timings.items())
         return Response(plan_json(plan), headers={"Server-Timing": stages})
