@@ -86,6 +86,16 @@ def test_detours_fill_in_when_alternatives_are_missing():
     assert None in provider.calls and len(provider.calls) == 5
 
 
+def test_the_slow_alternatives_are_skipped_when_detours_are_enough():
+    fastest, north, south = three_routes()
+    provider = FakeRoutes([fastest], detours=[north, south])
+    find_routes(trip(), provider)
+    assert provider.calls.count(None) == 1
+    short = FakeRoutes([fastest])
+    find_routes(trip("2027-01-05T06:00"), short)
+    assert short.calls.count(None) == 2
+
+
 def test_two_routes_are_reported_when_no_third_exists():
     fastest, north, _ = three_routes()
     plan = build_plan(trip(), FakeRoutes([fastest, north]), FakeWeather())

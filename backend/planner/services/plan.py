@@ -6,7 +6,6 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
@@ -38,8 +37,6 @@ MAX_WEATHER_LOOKUPS = 500
 # How far to the side of the direct way a detour goes, as a share of the trip length.
 FIRST_DETOUR_SHARES = (0.10, 0.15)
 WIDER_DETOUR_SHARES = (0.20, 0.30)
-# Beyond this the alternatives are nearly always the same road, and take seconds to work out.
-ALTERNATIVES_UP_TO_MI = 600
 
 LONG_DRIVE_H = 11
 LEGAL_LOAD_LB = 45_000
@@ -221,10 +218,11 @@ def build_corridor(plan_id: str, weather_source: WeatherSource, sample_storm):
 
 
 def find_routes(trip: Trip, provider: RouteProvider) -> list[RouteLine]:
-    """Three distinct routes: the service's own alternatives, and detours to either side.
+    """Three distinct routes: the fastest, and detours to either side of the direct way.
 
-    Everything is asked for at the same moment, because each answer can take seconds. Five
-    requests at once is also the routing service's limit.
+    They are asked for at the same moment, because each answer can take seconds. The routing
+    service's own alternatives take it several times longer to work out and are often the
+    same road, so they are only asked for, with wider detours, when three are not found.
     """
     key = (
         "routes3:"
@@ -235,13 +233,11 @@ def find_routes(trip: Trip, provider: RouteProvider) -> list[RouteLine]:
         return saved
 
     ask = (trip.origin.position, trip.destination.position, trip.departure, trip.load_lb)
-    detour = partial(_detour, provider, ask)
     direct = _direct(trip)
-    alternatives = 4 if direct.length_mi <= ALTERNATIVES_UP_TO_MI else 0
     with ThreadPoolExecutor(max_workers=5) as pool:
-        main = pool.submit(provider.routes, *ask, alternatives=alternatives)
+        main = pool.submit(provider.routes, *ask)
         early = [
-            pool.submit(detour, via)
+            pool.submit(_optional, provider, ask, via=via)
             for share in FIRST_DETOUR_SHARES
             for via in _beside(direct, share)
         ]
@@ -252,9 +248,11 @@ def find_routes(trip: Trip, provider: RouteProvider) -> list[RouteLine]:
             candidates += found.result()
         chosen = pick_distinct(candidates)
         if len(chosen) < ROUTES_WANTED:
-            more = [via for share in WIDER_DETOUR_SHARES for via in _beside(chosen[0], share)]
-            for found in pool.map(detour, more):
-                candidates += found
+            wider = [via for share in WIDER_DETOUR_SHARES for via in _beside(chosen[0], share)]
+            more = [pool.submit(_optional, provider, ask, via=via) for via in wider]
+            candidates += _optional(provider, ask, alternatives=4)
+            for found in more:
+                candidates += found.result()
             chosen = pick_distinct(candidates)
     if len(chosen) < ROUTES_WANTED:
         chosen = fill_up(chosen, candidates)
@@ -263,11 +261,12 @@ def find_routes(trip: Trip, provider: RouteProvider) -> list[RouteLine]:
     return chosen
 
 
-def _detour(provider: RouteProvider, ask: tuple, via: tuple[float, float]) -> list[RouteLine]:
+def _optional(provider: RouteProvider, ask: tuple, **options) -> list[RouteLine]:
+    """More routes to choose from. The plan goes on without them."""
     try:
-        return provider.routes(*ask, via=via)
+        return provider.routes(*ask, **options)
     except (NoRoute, RoutingUnavailable):
-        logger.info("Detour skipped: no road near %.2f,%.2f", *via)
+        logger.info("No extra route for %s", options)
         return []
 
 
