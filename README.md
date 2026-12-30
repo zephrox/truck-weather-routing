@@ -4,6 +4,8 @@ Compares three truck routes against the weather each one will meet **at its arri
 
 React and TypeScript in front, Django behind. No database: a plan lives in the cache for two hours.
 
+**Live:** https://truck-weather-routing-vxgv.onrender.com (the free server sleeps when idle, so a first visit can take up to a minute)
+
 ## Run it
 
 ```bash
@@ -71,8 +73,8 @@ cd frontend && npm install && npm run dev   # http://localhost:5173
 
 - Contiguous United States only, and departures within 7 days.
 - Drive times leave out rest breaks.
-- The free server sleeps when idle, so the first visit can take up to a minute.
-- The sample trip's roads are approximate until they are recorded with `python manage.py record_sample_routes`.
+- Each address can read 600 forecasts a minute for free, and a cross-country trip needs up to 500. Two of those within a minute can ask the driver to wait.
+- The sample trip follows real truck roads recorded from TomTom, through Kansas City and Sioux Falls so the three routes meet different weather. Its storm is invented.
 
 ## Checks
 
