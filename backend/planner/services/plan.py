@@ -2,8 +2,10 @@
 
 import logging
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
@@ -11,7 +13,7 @@ import numpy as np
 from django.core.cache import cache
 from tzfpy import get_tz
 
-from planner.domain.alternatives import ROUTES_WANTED, pick_distinct
+from planner.domain.alternatives import ROUTES_WANTED, fill_up, pick_distinct
 from planner.domain.checkpoints import INTERVALS_MI, CheckpointSpan, place_checkpoints
 from planner.domain.corridor import (
     HOURS,
@@ -183,7 +185,7 @@ def build_corridor(plan_id: str, weather_source: WeatherSource, sample_storm):
 def find_routes(trip: Trip, provider: RouteProvider, *, use_cache: bool = True) -> list[RouteLine]:
     """Three distinct routes: the service's own alternatives first, then detours."""
     key = (
-        "routes1:"
+        "routes2:"
         + ":".join(f"{v:.4f}" for v in (*trip.origin.position, *trip.destination.position))
         + f":{trip.departure.timestamp() // 900:.0f}:{trip.load_lb:.0f}"
     )
@@ -198,15 +200,24 @@ def find_routes(trip: Trip, provider: RouteProvider, *, use_cache: bool = True) 
     for share in DETOUR_SHARES:
         if len(chosen) >= ROUTES_WANTED:
             break
-        for via in _beside(chosen[0], share):
-            try:
-                candidates += provider.routes(*ask, via=via)
-            except (NoRoute, RoutingUnavailable):
-                logger.info("Detour %.2f skipped: no road near its point", share)
+        # Both sides at once, because each answer can take a few seconds.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for found in pool.map(partial(_detour, provider, ask), _beside(chosen[0], share)):
+                candidates += found
         chosen = pick_distinct(candidates)
+    if len(chosen) < ROUTES_WANTED:
+        chosen = fill_up(chosen, candidates)
     if use_cache:
         cache.set(key, chosen, ROUTES_KEEP_S)
     return chosen
+
+
+def _detour(provider: RouteProvider, ask: tuple, via: tuple[float, float]) -> list[RouteLine]:
+    try:
+        return provider.routes(*ask, via=via)
+    except (NoRoute, RoutingUnavailable):
+        logger.info("Detour skipped: no road near %.2f,%.2f", *via)
+        return []
 
 
 def _beside(line: RouteLine, share: float) -> list[tuple[float, float]]:

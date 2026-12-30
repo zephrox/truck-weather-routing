@@ -27,7 +27,7 @@ cd frontend && npm install && npm run dev   # http://localhost:5173
 
 ## How a plan is made
 
-1. TomTom returns a truck route and up to four alternatives. The planner keeps the fastest, then the ones that overlap least with those already kept. If fewer than three are different enough, it asks for detours.
+1. TomTom returns a truck route and up to four alternatives. The planner keeps the fastest, then the ones that overlap least with those already kept. If fewer than three are different enough, it asks for detours, then accepts slower or more similar routes before showing fewer than three.
 2. Checkpoints go at mile 0, every 10, 25 or 50 miles, and at the destination. Each stands for the road halfway to its neighbours, so the miles always add up to the route.
 3. Each arrival time comes from TomTom's own drive time along the route.
 4. Open-Meteo gives the hourly forecast. Rain and snow totals are stamped at the end of their hour, so a 2:20 PM arrival reads the 3:00 PM value.
@@ -60,7 +60,7 @@ cd frontend && npm install && npm run dev   # http://localhost:5173
 - The route answer and the heatmap are separate requests, so the recommendation shows first.
 - All 49 hours of the heatmap arrive at once, one digit per cell. The slider then only repaints a small canvas, which the graphics card smooths, and never calls the server.
 - The slider's position lives outside React state, so dragging does not re-render the page.
-- Forecasts are shared between checkpoints within about 7 miles and cached in Redis for 30 minutes. If the weather service fails, one up to six hours old is used and labelled.
+- Forecasts are read within a mile of each checkpoint, because a mountain road and the ridge beside it can differ, and cached in Redis for 30 minutes. If the weather service fails, one up to six hours old is used and labelled.
 - A search never needs more than 500 forecast lookups, which stays under Open-Meteo's free limit of 600 a minute. Trips too long for the chosen interval use the next wider one, and the page says so.
 
 ## Known limits

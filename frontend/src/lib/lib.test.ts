@@ -131,6 +131,14 @@ describe("wording", () => {
     expect(milesCell(0.2)).toBe("<1");
     expect(milesCell(0)).toBe("0");
   });
+  it("says how much sooner an equally safe route arrives", () => {
+    const tie = { decided_by: "travel_time", route_id: "A", compared_with: "B" } as const;
+    const best = route("A", { duration_s: 3600 });
+    const reason = (seconds: number) =>
+      verdictFor(plan(tie, [best, route("B", { duration_s: seconds })])).reason;
+    expect(reason(10920)).toBe("Same risk as Route B, and 2 h 2 min faster.");
+    expect(reason(3600)).toBe("Same risk and drive time as Route B.");
+  });
   it("explains the choice against the fastest route", () => {
     const fastest = route("A", {
       miles_by_level: { low: 0, moderate: 0, high: 0, severe: 150, no_travel: 0, unknown: 0 },

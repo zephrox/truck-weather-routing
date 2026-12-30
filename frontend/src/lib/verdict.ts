@@ -50,8 +50,12 @@ function reasonFor(plan: Plan, best: Route, other: Route): string {
       return `${count(best.miles_by_level.high)} High miles, against ${whole(other.miles_by_level.high)} on ${name}. ${time}`;
     case "average_risk":
       return `Average risk of ${best.average_risk?.toFixed(2)}, against ${other.average_risk?.toFixed(2)} on ${name}. ${time}`;
-    default:
-      return `Same risk as ${name}. ${time}`;
+    default: {
+      const saved = other.duration_s - best.duration_s;
+      return saved < 60
+        ? `Same risk and drive time as ${name}.`
+        : `Same risk as ${name}, and ${duration(saved)} faster.`;
+    }
   }
 }
 

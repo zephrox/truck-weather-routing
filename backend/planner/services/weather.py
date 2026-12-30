@@ -15,8 +15,12 @@ Point = tuple[float, float]
 
 
 def lookup_point(lat: float, lon: float) -> Point:
-    """Rounded to 0.1 degrees, about 7 miles. Weather models are not finer than this."""
-    return round(float(lat), 1), round(float(lon), 1)
+    """Rounded to 0.01 degrees, under a mile.
+
+    US weather models resolve about 2 miles, and in mountains a coarser point can land on a
+    ridge with a different forecast from the road.
+    """
+    return round(float(lat), 2), round(float(lon), 2)
 
 
 @dataclass(frozen=True)
@@ -71,4 +75,4 @@ def get_forecasts(
 
 
 def _key(point: Point) -> str:
-    return f"wx1:{point[0]:.1f}:{point[1]:.1f}"
+    return f"wx2:{point[0]:.2f}:{point[1]:.2f}"

@@ -1,4 +1,4 @@
-from planner.domain.alternatives import overlap, pick_distinct
+from planner.domain.alternatives import fill_up, overlap, pick_distinct
 from planner.domain.ranking import Outcome, RouteRisk, recommend
 from planner.domain.risk import UNKNOWN, RiskLevel
 
@@ -99,3 +99,19 @@ def test_two_nearly_identical_alternatives_are_not_both_kept():
 def test_routes_much_slower_than_the_fastest_are_dropped():
     fastest, slow = straight_route(500, hours=8), straight_route(500, hours=12.1, bend=2)
     assert pick_distinct([fastest, slow]) == [fastest]
+
+
+def test_a_slower_route_fills_the_third_place_only_up_to_twice_the_time():
+    fastest = straight_route(200, hours=3)
+    second = straight_route(200, hours=4, bend=1)
+    slower = straight_route(200, hours=5.5, bend=-1)
+    far_slower = straight_route(200, hours=6.5, bend=2)
+    candidates = [far_slower, slower, second, fastest]
+    chosen = pick_distinct(candidates)
+    assert chosen == [fastest, second]
+    assert fill_up(chosen, candidates) == [fastest, second, slower]
+
+
+def test_the_same_road_never_fills_the_third_place():
+    fastest, copy = straight_route(200, hours=3), straight_route(200, hours=3.1)
+    assert fill_up([fastest], [fastest, copy]) == [fastest]

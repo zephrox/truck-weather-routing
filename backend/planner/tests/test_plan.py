@@ -30,6 +30,17 @@ def test_weather_is_read_at_arrival_time():
     assert middle.eta.astimezone(UTC) == datetime(2027, 1, 4, 14, 30, tzinfo=UTC)
 
 
+def test_the_forecast_is_read_beside_the_road_not_on_the_next_ridge():
+    # Seen live on Donner Pass: a point five miles away had a different risk level.
+    source = FakeWeather()
+    plan = build_plan(trip(), FakeRoutes(three_routes()), source)
+    asked = source.requested[0][0]
+    for checkpoint in (c for route in plan.routes for c in route.checkpoints):
+        nearest = min(asked, key=lambda p: abs(p[0] - checkpoint.lat) + abs(p[1] - checkpoint.lon))
+        assert abs(nearest[0] - checkpoint.lat) < 0.006
+        assert abs(nearest[1] - checkpoint.lon) < 0.006
+
+
 def test_the_forecast_reaches_the_end_of_a_late_trip():
     source = FakeWeather()
     departure = trip("2027-01-10T23:00")
