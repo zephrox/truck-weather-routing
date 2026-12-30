@@ -8,12 +8,16 @@ interface Props {
   plan: Plan | null;
   loading: boolean;
   error: ApiError | null;
+  onPrepare: (trip: TripRequest) => void;
   onCompare: (trip: TripRequest) => void;
   onSample: () => void;
 }
 
 const INTERVALS: Interval[] = [10, 25, 50];
 const DAY_MS = 86_400_000;
+const SETTLED_MS = 350;
+// One end changed from the trip on screen: the other is probably about to change too.
+const HALF_CHANGED_MS = 2_000;
 
 const dateTimeValue = (date: Date) => {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
@@ -26,7 +30,7 @@ function tomorrowMorning(): string {
 
 const parseLoad = (text: string) => Number(text.replace(/[,\s]|lbs?$/gi, ""));
 
-export function TripForm({ plan, loading, error, onCompare, onSample }: Props) {
+export function TripForm({ plan, loading, error, onPrepare, onCompare, onSample }: Props) {
   const id = useId();
   const [origin, setOrigin] = useState<Place | null>(null);
   const [destination, setDestination] = useState<Place | null>(null);
@@ -48,6 +52,21 @@ export function TripForm({ plan, loading, error, onCompare, onSample }: Props) {
   useEffect(() => {
     if (error?.field) setProblems({ [error.field]: error.message });
   }, [error]);
+
+  // Planning starts once the form is complete and still, while the driver checks the rest.
+  useEffect(() => {
+    const loadLb = parseLoad(load);
+    if (!origin || !destination || !departure || !load.trim() || !(loadLb >= 0) || loading) return;
+    // The sample fills in both ends, but nobody has asked for that trip live.
+    if (plan?.sample && origin === plan.origin && destination === plan.destination) return;
+    const trip = { origin, destination, departure, load_lb: loadLb, interval_mi: interval };
+    const halfChanged =
+      plan !== null &&
+      (origin.label === plan.origin.label) !== (destination.label === plan.destination.label);
+    const wait = halfChanged ? HALF_CHANGED_MS : SETTLED_MS;
+    const timer = setTimeout(() => onPrepare(trip), wait);
+    return () => clearTimeout(timer);
+  }, [origin, destination, departure, load, interval, loading, plan, onPrepare]);
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();

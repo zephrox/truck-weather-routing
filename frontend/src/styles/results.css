@@ -329,6 +329,18 @@ tbody th span {
   white-space: nowrap;
 }
 
+/* Below the bar, never on it: the end of a drive can be its riskiest part. */
+.strip-note[data-below] {
+  top: calc(50% + 2px);
+  padding: 0;
+  transform: translateX(-100%);
+}
+
+.strip:has(+ .strip-note[data-below]) {
+  height: 14px;
+  margin-bottom: 20px;
+}
+
 .blocked {
   color: var(--risk-no-travel);
   font-weight: 600;
@@ -466,6 +478,11 @@ thead .hour-marks span {
 
   .strip-note {
     display: none;
+  }
+
+  .strip:has(+ .strip-note[data-below]) {
+    height: 26px;
+    margin-bottom: 0;
   }
 }
 

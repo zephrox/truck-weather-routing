@@ -49,33 +49,41 @@ class RouteLine:
         count = max(2, int(np.ceil(self.length_mi / step_mi)) + 1)
         return self.position_at(np.linspace(0, self.length_mi, count))
 
+    def thinned(self) -> "RouteLine":
+        """The same route with about a tenth of the points: its shape, and its time each mile."""
+        shape = simplify(self.lat, self.lon, tolerance_mi=0.02)
+        each_mile = np.searchsorted(self.miles, np.arange(1, self.length_mi))
+        keep = np.union1d(shape, each_mile)
+        return RouteLine(self.lat[keep], self.lon[keep], self.miles[keep], self.seconds[keep])
+
     @cached_property
     def simplified_index(self) -> np.ndarray:
         return simplify(self.lat, self.lon)
 
 
 def simplify(lat, lon, tolerance_mi: float = 0.06) -> np.ndarray:
-    """Douglas-Peucker: indexes of the points needed to draw the line within the tolerance."""
+    """Douglas-Peucker: indexes of the points needed to draw the line within the tolerance.
+
+    Every stretch is split at its furthest point in the same pass, so numpy does the work
+    rather than a Python loop. A cross-country route has over 40,000 points.
+    """
     x = np.asarray(lon) * np.cos(np.radians(np.mean(lat))) * MILES_PER_DEGREE
     y = np.asarray(lat) * MILES_PER_DEGREE
-    keep = np.zeros(len(x), dtype=bool)
-    keep[[0, -1]] = True
-    stack = [(0, len(x) - 1)]
-    while stack:
-        start, end = stack.pop()
-        if end - start < 2:
-            continue
-        dx, dy = x[end] - x[start], y[end] - y[start]
-        px, py = x[start + 1 : end] - x[start], y[start + 1 : end] - y[start]
-        length_sq = dx * dx + dy * dy
-        along = np.clip((px * dx + py * dy) / length_sq, 0, 1) if length_sq else 0.0
+    keep = np.array([0, len(x) - 1])
+    while True:
+        start, end = keep[:-1], keep[1:]
+        stretch = np.repeat(np.arange(len(start)), end - start)
+        dx, dy = (x[end] - x[start])[stretch], (y[end] - y[start])[stretch]
+        px, py = x[:-1] - x[start][stretch], y[:-1] - y[start][stretch]
+        length_sq = np.maximum(dx * dx + dy * dy, 1e-18)
+        along = np.clip((px * dx + py * dy) / length_sq, 0, 1)
         distance = np.hypot(px - along * dx, py - along * dy)
-        furthest = int(distance.argmax())
-        if distance[furthest] > tolerance_mi:
-            middle = start + 1 + furthest
-            keep[middle] = True
-            stack += [(start, middle), (middle, end)]
-    return np.flatnonzero(keep)
+        furthest = np.maximum.reduceat(distance, start)[stretch]
+        split = np.flatnonzero((distance == furthest) & (distance > tolerance_mi))
+        if not len(split):
+            return keep
+        _, first = np.unique(stretch[split], return_index=True)
+        keep = np.sort(np.concatenate([keep, split[first]]))
 
 
 def shared_fraction(a: RouteLine, b: RouteLine) -> float:
@@ -86,17 +94,15 @@ def shared_fraction(a: RouteLine, b: RouteLine) -> float:
     """
     cell = 0.5 / MILES_PER_DEGREE
     stretch = np.cos(np.radians(float(np.mean(a.lat))))
+    width = 1_000_003
 
     def cells(line: RouteLine, step: float):
         lat, lon = line.sample(step)
-        return np.floor(lat / cell).astype(np.int64), np.floor(lon * stretch / cell).astype(
-            np.int64
-        )
+        row, column = np.floor(lat / cell), np.floor(lon * stretch / cell)
+        return (row * width + column).astype(np.int64)
 
-    width = 1_000_003
-    b_row, b_col = cells(b, 0.25)
-    occupied = np.unique(
-        np.concatenate([(b_row + r) * width + b_col + c for r in (-1, 0, 1) for c in (-1, 0, 1)])
-    )
-    a_row, a_col = cells(a, 1.0)
-    return float(np.isin(a_row * width + a_col, occupied).mean())
+    occupied = np.sort(cells(b, 0.25))
+    around = np.array([r * width + c for r in (-1, 0, 1) for c in (-1, 0, 1)])
+    wanted = cells(a, 1.0)[:, None] + around
+    place = np.minimum(np.searchsorted(occupied, wanted), len(occupied) - 1)
+    return float((occupied[place] == wanted).any(axis=1).mean())

@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { expandRuns } from "../map/heatmap";
 import type { Checkpoint, Level, Plan, Route, RouteId } from "../types";
 import { addHours, dayAndTime, duration, milesCell, wallClock } from "./format";
+import { Preparer } from "./prepare";
 import { interpolate, positionAtTime, sliceTrack, stretches } from "./track";
 import { causeText, verdictFor } from "./verdict";
 
@@ -165,5 +166,47 @@ describe("wording", () => {
   });
   it("does not call missing data safe", () => {
     expect(causeText(checkpoint("unknown", 0, 1), 0)).toBe("No forecast here");
+  });
+});
+
+describe("planning ahead", () => {
+  const trip = {
+    origin: { label: "Chicago, IL", lat: 41.9, lon: -87.6 },
+    destination: { label: "Denver, CO", lat: 39.7, lon: -105 },
+    departure: "2027-01-04T06:00",
+    load_lb: 42000,
+    interval_mi: 25 as const,
+  };
+  const never = new AbortController().signal;
+  const answer = () => ({
+    plan: new Promise<Plan>(() => {}),
+    corridor: new Promise<never>(() => {}),
+  });
+
+  it("reuses the answer for the same trip, and only once", () => {
+    const start = vi.fn(answer);
+    const preparer = new Preparer(start);
+    preparer.prepare(trip);
+    preparer.prepare({ ...trip });
+    preparer.take(trip, never);
+    expect(start).toHaveBeenCalledTimes(1);
+    preparer.take(trip, never);
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+  it("never shows an answer for a different load", () => {
+    const start = vi.fn(answer);
+    const preparer = new Preparer(start);
+    preparer.prepare(trip);
+    preparer.take({ ...trip, load_lb: 20000 }, never);
+    expect(start.mock.lastCall).toEqual([{ ...trip, load_lb: 20000 }, never]);
+  });
+  it("tries again when planning ahead failed", async () => {
+    const start = vi.fn(answer);
+    start.mockReturnValueOnce({ ...answer(), plan: Promise.reject(new Error("offline")) });
+    const preparer = new Preparer(start);
+    preparer.prepare(trip);
+    await Promise.resolve();
+    preparer.take(trip, never);
+    expect(start).toHaveBeenCalledTimes(2);
   });
 });

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../api";
 import type { Corridor, Plan, RouteId, TripRequest } from "../types";
 import { clock } from "./clock";
+import { Preparer } from "./prepare";
 
 type Request = { kind: "trip"; trip: TripRequest } | { kind: "sample" };
 
@@ -18,10 +19,12 @@ export function usePlan() {
   const running = useRef<AbortController | null>(null);
   const last = useRef<Request | null>(null);
 
-  const loadCorridor = useCallback(async (planId: string, signal: AbortSignal) => {
+  const [preparer] = useState(() => new Preparer());
+
+  const showCorridor = useCallback(async (corridor: Promise<Corridor>, signal: AbortSignal) => {
     setHeatmapError(null);
     try {
-      const result = await api.corridor(planId, signal);
+      const result = await corridor;
       if (!signal.aborted) setCorridor(result);
     } catch (problem) {
       if (signal.aborted) return;
@@ -40,26 +43,31 @@ export function usePlan() {
       setError(null);
       setHeatmapError(null);
       try {
-        const result = await (request.kind === "sample"
-          ? api.sample(signal)
-          : api.plan(request.trip, signal));
+        const answer = request.kind === "trip" ? preparer.take(request.trip, signal) : null;
+        const result = await (answer?.plan ?? api.sample(signal));
         if (signal.aborted) return;
         clock.reset(result.slider_hours);
         setCorridor(null);
         setSelected(result.recommendation.route_id ?? result.recommendation.order[0]);
         setPlan(result);
         setLoading(false);
-        await loadCorridor(result.id, signal);
+        await showCorridor(answer?.corridor ?? api.corridor(result.id, signal), signal);
       } catch (problem) {
         if (signal.aborted) return;
         setError(problem instanceof ApiError ? problem : unexpected());
         setLoading(false);
       }
     },
-    [loadCorridor],
+    [showCorridor, preparer],
   );
 
-  useEffect(() => () => running.current?.abort(), []);
+  useEffect(
+    () => () => {
+      running.current?.abort();
+      preparer.cancel();
+    },
+    [preparer],
+  );
 
   return {
     plan,
@@ -69,6 +77,14 @@ export function usePlan() {
     loading,
     error,
     heatmapError,
+    /** Starts planning before Compare is pressed, unless this trip is already on screen. */
+    prepare: useCallback(
+      (trip: TripRequest) => {
+        const shown = last.current?.kind === "trip" ? JSON.stringify(last.current.trip) : null;
+        if (shown !== JSON.stringify(trip)) preparer.prepare(trip);
+      },
+      [preparer],
+    ),
     compare: useCallback((trip: TripRequest) => send({ kind: "trip", trip }), [send]),
     loadSample: useCallback(() => send({ kind: "sample" }), [send]),
     retry: useCallback(() => {

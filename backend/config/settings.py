@@ -34,6 +34,7 @@ TIME_ZONE = "UTC"
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "http://localhost:5173")
+CORS_EXPOSE_HEADERS = ["Server-Timing"]
 CORS_ALLOWED_ORIGIN_REGEXES = env_list("CORS_ALLOWED_ORIGIN_REGEX")
 
 REDIS_URL = os.environ.get("REDIS_URL", "")
@@ -62,7 +63,7 @@ REST_FRAMEWORK = {
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
     "EXCEPTION_HANDLER": "planner.errors.exception_handler",
     # Protects the free API quotas from one busy visitor.
-    "DEFAULT_THROTTLE_RATES": {"plan": "20/min", "places": "120/min"},
+    "DEFAULT_THROTTLE_RATES": {"plan": "30/min", "places": "120/min"},
     "NUM_PROXIES": 1,
 }
 

@@ -28,7 +28,7 @@ class OpenMeteo:
         if not points:
             return []
         batches = list(batched(points, LOCATIONS_PER_REQUEST, strict=False))
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=6) as pool:
             results = pool.map(lambda batch: self._fetch(batch, start, end), batches)
             return [forecast for batch in results for forecast in batch]
 

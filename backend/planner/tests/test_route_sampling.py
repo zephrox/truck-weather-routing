@@ -5,7 +5,7 @@ import pytest
 
 from planner.domain.checkpoints import INTERVALS_MI, place_checkpoints
 from planner.domain.forecast import HOUR, Forecast
-from planner.domain.geo import simplify
+from planner.domain.geo import RouteLine, simplify
 
 NOON = 1_798_632_000 // HOUR * HOUR
 
@@ -49,3 +49,20 @@ def test_outside_the_forecast_is_missing(hours):
 def test_simplifying_keeps_ends_and_corners():
     lat, lon = np.array([40, 40, 40, 41]), np.array([-90, -91, -92, -92])
     assert simplify(lat, lon).tolist() == [0, 2, 3]
+
+
+def test_thinning_keeps_the_shape_the_length_and_the_arrival_times():
+    share = np.linspace(0, 1, 40_000)
+    route = RouteLine(
+        lat=41 + 0.4 * np.sin(share * 40),
+        lon=-90 - 15 * share,
+        miles=900 * share,
+        seconds=50_000 * (share + 0.05 * np.sin(share * 60)),
+    )
+    thin = route.thinned()
+    assert len(thin.lat) < len(route.lat) / 8
+    assert (thin.length_mi, thin.duration_s) == (route.length_mi, route.duration_s)
+    miles = np.linspace(0, 900, 333)
+    assert np.abs(thin.seconds_at(miles) - route.seconds_at(miles)).max() < 5
+    for ours, full in zip(thin.position_at(miles), route.position_at(miles), strict=True):
+        assert np.abs(ours - full).max() * 69 < 0.05

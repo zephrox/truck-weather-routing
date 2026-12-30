@@ -48,6 +48,20 @@ function outcome(route: Route): string {
   return `Arrives ${weekday(arrival)} ${timeOfDay(arrival)}`;
 }
 
+/** How the trip ends, beside the bar, or below it when a long drive leaves no room. */
+function StripNote({ route, seconds }: { route: Route; seconds: number }) {
+  const share = Math.min(1, route.duration_s / seconds);
+  return (
+    <span
+      className={route.blocked ? "strip-note blocked" : "strip-note"}
+      data-below={share > 0.6 || undefined}
+      style={{ left: `${share * 100}%` }}
+    >
+      {outcome(route)}
+    </span>
+  );
+}
+
 export function RouteTable({ plan, selected, onSelect }: Props) {
   const { decided_by, route_id, compared_with } = plan.recommendation;
   return (
@@ -89,12 +103,7 @@ export function RouteTable({ plan, selected, onSelect }: Props) {
               </th>
               <td>
                 <Strip route={route} seconds={plan.slider_hours * 3600} />
-                <span
-                  className={route.blocked ? "strip-note blocked" : "strip-note"}
-                  style={{ left: `${Math.min(100, route.duration_s / plan.slider_hours / 36)}%` }}
-                >
-                  {outcome(route)}
-                </span>
+                <StripNote route={route} seconds={plan.slider_hours * 3600} />
               </td>
               {COLUMNS.map(({ rule, value, bad }) => {
                 const decides =

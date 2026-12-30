@@ -88,16 +88,27 @@ class Assessment:
 
 
 def assess(conditions: Conditions, load_lb: float) -> Assessment:
-    level = int(
-        combined_level(conditions.wind_mph, conditions.rain_in_hr, conditions.snow_in_hr, load_lb)
+    [assessment] = assess_all(
+        [conditions.wind_mph], [conditions.rain_in_hr], [conditions.snow_in_hr], load_lb
     )
-    if level == UNKNOWN:
-        return Assessment(UNKNOWN, None, False)
-    if level == RiskLevel.LOW:
-        return Assessment(level, None, False)
+    return assessment
 
-    wind = int(wind_level(conditions.wind_mph, load_lb))
+
+def assess_all(wind_mph, rain_in_hr, snow_in_hr, load_lb: float) -> list[Assessment]:
+    """The level at each place, with the weather that set it."""
+    rows = zip(
+        combined_level(wind_mph, rain_in_hr, snow_in_hr, load_lb).tolist(),
+        wind_level(wind_mph, load_lb).tolist(),
+        wind_level(wind_mph, 0).tolist(),
+        precipitation_level(snow_in_hr, SNOW_IN_HR).tolist(),
+        strict=True,
+    )
+    return [_explain(*row) for row in rows]
+
+
+def _explain(level: int, wind: int, wind_when_empty: int, snow: int) -> Assessment:
+    if level in (UNKNOWN, RiskLevel.LOW):
+        return Assessment(level, None, False)
     if wind == level:
-        return Assessment(level, "wind", wind > int(wind_level(conditions.wind_mph, 0)))
-    snow = int(precipitation_level(conditions.snow_in_hr, SNOW_IN_HR))
+        return Assessment(level, "wind", wind > wind_when_empty)
     return Assessment(level, "snow" if snow == level else "rain", False)

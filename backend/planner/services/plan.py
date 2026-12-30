@@ -1,6 +1,7 @@
 """Builds a plan: three routes, weather at each arrival time, risk, and a recommendation."""
 
 import logging
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -10,7 +11,6 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 import numpy as np
-from django.core.cache import cache
 from tzfpy import get_tz
 
 from planner.domain.alternatives import ROUTES_WANTED, fill_up, pick_distinct
@@ -21,12 +21,13 @@ from planner.domain.corridor import (
     edge_points,
     hourly_levels,
 )
-from planner.domain.forecast import HOUR
-from planner.domain.geo import MILES_PER_DEGREE, RouteLine
+from planner.domain.forecast import HOUR, read_forecasts
+from planner.domain.geo import MILES_PER_DEGREE, RouteLine, haversine_miles
 from planner.domain.ranking import RouteRisk, recommend
-from planner.domain.risk import Assessment, Conditions, assess
+from planner.domain.risk import Assessment, Conditions, assess_all
 from planner.errors import NoRoute, PlanExpired, RoutingUnavailable
 
+from . import store
 from .weather import WeatherResult, get_forecasts, lookup_point
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,9 @@ logger = logging.getLogger(__name__)
 PLAN_KEEP_S = 2 * HOUR
 ROUTES_KEEP_S = 15 * 60
 MAX_WEATHER_LOOKUPS = 500
-DETOUR_SHARES = (0.10, 0.15, 0.20)
+# How far to the side of the direct way a detour goes, as a share of the trip length.
+FIRST_DETOUR_SHARE = 0.15
+MORE_DETOUR_SHARES = (0.10, 0.20)
 
 LONG_DRIVE_H = 11
 LEGAL_LOAD_LB = 45_000
@@ -102,6 +105,17 @@ class Plan:
     weather: WeatherResult
     notices: list[str]
     sample: bool
+    timings: dict[str, float]  # milliseconds for each stage
+
+
+class Stopwatch:
+    def __init__(self):
+        self.laps: dict[str, float] = {}
+        self._last = time.perf_counter()
+
+    def lap(self, name: str) -> None:
+        now = time.perf_counter()
+        self.laps[name], self._last = (now - self._last) * 1000, now
 
 
 @dataclass(frozen=True)
@@ -120,27 +134,35 @@ def zone_at(lat: float, lon: float) -> ZoneInfo:
 
 
 def build_plan(
-    trip: Trip, route_provider: RouteProvider, weather_source: WeatherSource, *, sample=False
+    trip: Trip,
+    route_provider: RouteProvider | None,
+    weather_source: WeatherSource,
+    *,
+    sample_lines: list[RouteLine] | None = None,
 ) -> Plan:
-    lines = find_routes(trip, route_provider, use_cache=not sample)
+    """A live plan, or the sample when its saved routes are given. The sample is never cached."""
+    watch = Stopwatch()
+    sample = sample_lines is not None
+    lines = find_routes(trip, route_provider) if sample_lines is None else sample_lines
+    watch.lap("routes")
     interval = _affordable_interval(lines, trip.interval_mi)
     spans = [place_checkpoints(line.length_mi, interval) for line in lines]
     positions = [
         np.column_stack(line.position_at([span.mile for span in route_spans]))
         for line, route_spans in zip(lines, spans, strict=True)
     ]
+    # The heatmap's points are fetched here too, so it is ready the moment it is asked for.
     points = {lookup_point(lat, lon) for route in positions for lat, lon in route}
+    points |= {lookup_point(*p) for p in edge_points(lines)}
 
     departure = trip.departure.timestamp()
     end = departure + max(HOURS * HOUR, *(line.duration_s for line in lines))
     weather = get_forecasts(points, departure, end, weather_source, use_cache=not sample)
+    watch.lap("weather")
 
     routes = []
     for route_id, line, route_spans, places in zip("ABC", lines, spans, positions, strict=False):
-        checkpoints = [
-            _checkpoint(span, lat, lon, line, trip, weather)
-            for span, (lat, lon) in zip(route_spans, places.tolist(), strict=True)
-        ]
+        checkpoints = _checkpoints(route_spans, places.tolist(), line, trip, weather)
         routes.append(
             PlannedRoute(route_id, line, checkpoints, _route_risk(route_id, line, checkpoints))
         )
@@ -154,61 +176,72 @@ def build_plan(
         weather=weather,
         notices=_notices(trip, interval, lines, weather),
         sample=sample,
+        timings=watch.laps,
     )
     saved = SavedPlan(lines, sorted(points), departure, trip.load_lb, sample)
-    cache.set(f"plan1:{plan.id}", saved, PLAN_KEEP_S)
+    store.plans.set(f"plan2:{plan.id}", saved, PLAN_KEEP_S)
+    watch.lap("risk")
     return plan
 
 
 def build_corridor(plan_id: str, weather_source: WeatherSource, sample_storm):
     """The heatmap for a plan: its grid and the risk level of every cell for 49 hours."""
-    saved: SavedPlan | None = cache.get(f"plan1:{plan_id}")
+    saved: SavedPlan | None = store.plans.get(f"plan2:{plan_id}")
     if saved is None:
         raise PlanExpired
-    points = {*saved.points, *(lookup_point(*p) for p in edge_points(saved.lines))}
     end = saved.departure + HOURS * HOUR
     weather = get_forecasts(
-        points,
+        set(saved.points),
         saved.departure,
         end,
         sample_storm(saved.departure) if saved.sample else weather_source,
         use_cache=not saved.sample,
     )
     grid = build_grid(saved.lines)
-    ordered = sorted(points)
     levels = hourly_levels(
-        grid, ordered, [weather.forecasts[p] for p in ordered], saved.departure, saved.load_lb
+        grid,
+        saved.points,
+        [weather.forecasts[p] for p in saved.points],
+        saved.departure,
+        saved.load_lb,
     )
     return grid, levels
 
 
-def find_routes(trip: Trip, provider: RouteProvider, *, use_cache: bool = True) -> list[RouteLine]:
-    """Three distinct routes: the service's own alternatives first, then detours."""
+def find_routes(trip: Trip, provider: RouteProvider) -> list[RouteLine]:
+    """Three distinct routes: the service's own alternatives, and detours to either side.
+
+    Alternatives on a long trip are nearly always the same road, so two detours are asked
+    for at the same moment rather than after waiting to find that out.
+    """
     key = (
-        "routes2:"
+        "routes3:"
         + ":".join(f"{v:.4f}" for v in (*trip.origin.position, *trip.destination.position))
         + f":{trip.departure.timestamp() // 900:.0f}:{trip.load_lb:.0f}"
     )
-    if use_cache and (saved := cache.get(key)):
+    if saved := store.plans.get(key):
         return saved
 
     ask = (trip.origin.position, trip.destination.position, trip.departure, trip.load_lb)
-    candidates = provider.routes(*ask, alternatives=4)
-    if not candidates:
-        raise NoRoute
-    chosen = pick_distinct(candidates)
-    for share in DETOUR_SHARES:
-        if len(chosen) >= ROUTES_WANTED:
-            break
-        # Both sides at once, because each answer can take a few seconds.
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            for found in pool.map(partial(_detour, provider, ask), _beside(chosen[0], share)):
-                candidates += found
+    detour = partial(_detour, provider, ask)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        main = pool.submit(provider.routes, *ask, alternatives=4)
+        early = [pool.submit(detour, via) for via in _beside(_direct(trip), FIRST_DETOUR_SHARE)]
+        candidates = main.result()
+        if not candidates:
+            raise NoRoute
+        for found in early:
+            candidates += found.result()
         chosen = pick_distinct(candidates)
+        if len(chosen) < ROUTES_WANTED:
+            more = [via for share in MORE_DETOUR_SHARES for via in _beside(chosen[0], share)]
+            for found in pool.map(detour, more):
+                candidates += found
+            chosen = pick_distinct(candidates)
     if len(chosen) < ROUTES_WANTED:
         chosen = fill_up(chosen, candidates)
-    if use_cache:
-        cache.set(key, chosen, ROUTES_KEEP_S)
+    chosen = [line.thinned() for line in chosen]
+    store.plans.set(key, chosen, ROUTES_KEEP_S)
     return chosen
 
 
@@ -220,8 +253,15 @@ def _detour(provider: RouteProvider, ask: tuple, via: tuple[float, float]) -> li
         return []
 
 
+def _direct(trip: Trip) -> RouteLine:
+    """The straight line between both ends, to place detours before any route is known."""
+    lat, lon = np.array([trip.origin.position, trip.destination.position]).T
+    length = float(haversine_miles(lat[0], lon[0], lat[1], lon[1]))
+    return RouteLine(lat, lon, np.array([0, length]), np.array([0, length]))
+
+
 def _beside(line: RouteLine, share: float) -> list[tuple[float, float]]:
-    """A point on each side of the route's middle, offset by a share of the trip length."""
+    """A point on each side of the line's middle, offset by a share of its length."""
     lat, lon = (float(v) for v in line.position_at(line.length_mi / 2))
     stretch = np.cos(np.radians(lat))
     east = (line.lon[-1] - line.lon[0]) * stretch
@@ -249,17 +289,31 @@ def _affordable_interval(lines: list[RouteLine], requested: int) -> int:
     return INTERVALS_MI[-1]
 
 
-def _checkpoint(span, lat, lon, line: RouteLine, trip: Trip, weather: WeatherResult) -> Checkpoint:
-    eta = trip.departure.astimezone(UTC) + timedelta(seconds=float(line.seconds_at(span.mile)))
-    conditions = weather.forecasts[lookup_point(lat, lon)].at(eta.timestamp())
-    return Checkpoint(
-        span=span,
-        lat=lat,
-        lon=lon,
-        eta=eta.astimezone(zone_at(lat, lon)),
-        conditions=conditions,
-        assessment=assess(conditions, trip.load_lb),
+def _checkpoints(spans, places, line: RouteLine, trip: Trip, weather: WeatherResult):
+    """The weather and risk at each checkpoint, at the moment the truck gets there."""
+    seconds = line.seconds_at([span.mile for span in spans])
+    found = read_forecasts(
+        [weather.forecasts[lookup_point(lat, lon)] for lat, lon in places],
+        (trip.departure.timestamp() + seconds)[:, None],
     )
+    readings = {name: values[:, 0].tolist() for name, values in found.items()}
+    assessments = assess_all(
+        readings["wind_mph"], readings["rain_in_hr"], readings["snow_in_hr"], trip.load_lb
+    )
+    departure = trip.departure.astimezone(UTC)
+    return [
+        Checkpoint(
+            span=span,
+            lat=lat,
+            lon=lon,
+            eta=(departure + timedelta(seconds=after)).astimezone(zone_at(lat, lon)),
+            conditions=Conditions(**{name: values[row] for name, values in readings.items()}),
+            assessment=assessments[row],
+        )
+        for row, (span, (lat, lon), after) in enumerate(
+            zip(spans, places, seconds.tolist(), strict=True)
+        )
+    ]
 
 
 def _route_risk(route_id: str, line: RouteLine, checkpoints: list[Checkpoint]) -> RouteRisk:

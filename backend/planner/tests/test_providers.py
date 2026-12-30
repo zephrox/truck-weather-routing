@@ -8,7 +8,7 @@ import requests
 
 from planner.errors import NoRoute, RoutingUnavailable, WeatherLimit
 from planner.providers.open_meteo import OpenMeteo, parse_forecast
-from planner.providers.tomtom import TomTom
+from planner.providers.tomtom import TomTom, decode_polyline
 
 
 class Answer:
@@ -49,6 +49,25 @@ def test_route_times_come_from_the_progress_list():
     )
     assert route.miles.tolist() == pytest.approx([0, 5, 10, 20, 30])
     assert route.seconds.tolist() == [0, 300, 600, 900, 1200]
+
+
+def test_an_encoded_line_gives_the_same_route_as_a_list_of_points():
+    # The worked example from the format's own documentation.
+    text = "_p~iF~ps|U_ulLnnqC_mqNvxq`@"
+    expected = [[38.5, -120.2], [40.7, -120.95], [43.252, -126.453]]
+    assert decode_polyline(text) == pytest.approx(np.array(expected))
+    encoded = {
+        "legs": [{"encodedPolyline": text, "encodedPolylinePrecision": 5}],
+        "progress": [
+            {"pointIndex": 0, "distanceInMeters": 0, "travelTimeInSeconds": 0},
+            {"pointIndex": 2, "distanceInMeters": 16093.44, "travelTimeInSeconds": 600},
+        ],
+    }
+    [route] = TomTom("key", Session(Answer({"routes": [encoded]}))).routes(
+        (38, -120), (43, -126), SOON, 0
+    )
+    assert route.lat[1] == pytest.approx(40.7)
+    assert route.miles.tolist() == pytest.approx([0, 5, 10])
 
 
 def test_the_vehicle_weight_is_truck_and_load_in_kilograms():

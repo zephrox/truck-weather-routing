@@ -8,7 +8,7 @@ from django.core.cache import cache
 from planner.domain.forecast import HOUR
 from planner.domain.ranking import Outcome
 from planner.errors import NoRoute, PlanExpired, WeatherLimit
-from planner.services import weather
+from planner.services import store, weather
 from planner.services.plan import build_corridor, build_plan, find_routes
 from planner.services.sample import SampleStorm, build_sample_plan, sample_trip
 
@@ -79,8 +79,11 @@ def test_storm_on_the_fastest_route_moves_the_recommendation():
 def test_detours_fill_in_when_alternatives_are_missing():
     fastest, north, south = three_routes()
     provider = FakeRoutes([fastest], detours=[north, south])
-    assert find_routes(trip(), provider) == [fastest, north, south]
-    assert provider.calls[0] is None and len(provider.calls) == 3
+    found = find_routes(trip(), provider)
+    assert [line.duration_s for line in found] == [
+        line.duration_s for line in (fastest, north, south)
+    ]
+    assert None in provider.calls and len(provider.calls) == 3
 
 
 def test_two_routes_are_reported_when_no_third_exists():
@@ -105,6 +108,22 @@ def test_a_long_trip_at_ten_miles_is_widened_and_says_so():
 def test_an_ordinary_trip_keeps_ten_miles():
     plan = build_plan(trip(interval_mi=10), FakeRoutes(three_routes(1000, 16)), FakeWeather())
     assert plan.interval_mi == 10
+
+
+def test_the_heatmap_needs_no_more_forecasts_than_the_plan():
+    source = FakeWeather()
+    plan = build_plan(trip(), FakeRoutes(three_routes()), source)
+    build_corridor(plan.id, source, SampleStorm)
+    assert len(source.requested) == 1
+
+
+def test_a_plan_outlives_a_restart_of_the_server():
+    source = FakeWeather()
+    plan = build_plan(trip(), FakeRoutes(three_routes()), source)
+    store.plans.clear()
+    store.forecasts.clear()
+    build_corridor(plan.id, source, SampleStorm)
+    assert len(source.requested) == 1
 
 
 def test_a_second_search_reuses_the_forecasts():
@@ -148,6 +167,7 @@ def test_a_search_never_exceeds_the_call_budget(length, interval):
 def test_an_expired_plan_has_no_heatmap():
     plan = build_plan(trip(), FakeRoutes(three_routes()), FakeWeather())
     cache.clear()
+    store.plans.clear()
     with pytest.raises(PlanExpired):
         build_corridor(plan.id, FakeWeather(), SampleStorm)
 

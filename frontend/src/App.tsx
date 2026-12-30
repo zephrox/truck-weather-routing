@@ -37,6 +37,7 @@ export function App() {
             plan={plan}
             loading={state.loading}
             error={state.error}
+            onPrepare={state.prepare}
             onCompare={state.compare}
             onSample={state.loadSample}
           />

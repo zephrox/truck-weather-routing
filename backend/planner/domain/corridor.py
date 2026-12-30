@@ -9,14 +9,14 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .forecast import HOUR, Forecast
+from .forecast import HOUR, Forecast, read_forecasts
 from .geo import MILES_PER_DEGREE, RouteLine
 from .risk import UNKNOWN, combined_level
 
 HALF_WIDTH_MI = 25
 CELL_MI = 7
 HOURS = 48
-MAX_EDGE_POINTS = 150
+MAX_EDGE_POINTS = 90
 EDGE_SPACING_MI = 50
 NEIGHBOURS = 6
 # Beyond this distance a forecast says too little about a cell to colour it.
@@ -120,31 +120,32 @@ def hourly_levels(
 ) -> np.ndarray:
     """Risk level per hour and cell, from departure to 48 hours later."""
     times = departure + np.arange(HOURS + 1) * HOUR
-    readings = [forecast.series(times) for forecast in forecasts]
-    weather = {
-        name: np.array([r[name] for r in readings], dtype=np.float32)
-        for name in ("wind_mph", "rain_in_hr", "snow_in_hr")
-    }
+    weather = read_forecasts(forecasts, times)
+    del weather["gust_mph"]  # shown at checkpoints, but no rule uses it
 
     neighbours, weights, nearest = _nearest(grid, points)
-    blended = {}
-    for name, values in weather.items():
-        known = ~np.isnan(values)
-        filled = np.where(known, values, 0)
-        total = np.zeros((len(grid.cells), len(times)), dtype=np.float32)
-        weight = np.zeros_like(total)
-        for k in range(neighbours.shape[1]):
-            w = weights[:, k, None]
-            total += w * filled[neighbours[:, k]]
-            weight += w * known[neighbours[:, k]]
-        with np.errstate(invalid="ignore", divide="ignore"):
-            blended[name] = np.where(weight > 0, total / weight, np.nan)
+    blended = {name: _blend(weather[name], neighbours, weights) for name in weather}
 
     levels = combined_level(
         blended["wind_mph"], blended["rain_in_hr"], blended["snow_in_hr"], load_lb
     )
     levels[nearest > MAX_REACH_MI] = UNKNOWN
     return levels.T
+
+
+def _blend(values, neighbours, weights) -> np.ndarray:
+    """The weighted average of each cell's neighbours, for every hour, skipping gaps."""
+    known = ~np.isnan(values)
+    complete = known.all()
+    values = np.where(known, values, 0).astype(np.float32)
+    known = known.astype(np.float32)
+    total = weight = 0
+    for column, share in zip(neighbours.T, weights.T, strict=True):
+        share = share[:, None]
+        total = total + share * values[column]
+        weight = weight + (share if complete else share * known[column])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(weight > 0, total / weight, np.nan)
 
 
 def _nearest(grid: CorridorGrid, points: list[tuple[float, float]]):

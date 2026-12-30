@@ -3,10 +3,10 @@
 import time
 from dataclasses import dataclass
 
-from django.core.cache import cache
-
 from planner.domain.forecast import HOUR, Forecast
 from planner.errors import WeatherLimit, WeatherUnavailable
+
+from . import store
 
 FRESH_S = 30 * 60
 KEEP_S = 6 * HOUR
@@ -51,7 +51,7 @@ def get_forecasts(
     keys = {_key(point): point for point in points}
     saved = {
         keys[key]: entry
-        for key, entry in cache.get_many(keys).items()
+        for key, entry in store.forecasts.get_many(list(keys)).items()
         if entry[1].covers(first + HOUR, last - HOUR)
     }
     needed = sorted(p for p in points if p not in saved or now - saved[p][0] > FRESH_S)
@@ -65,7 +65,7 @@ def get_forecasts(
             stale = True
         else:
             fresh = {p: (now, f) for p, f in zip(needed, fetched, strict=True)}
-            cache.set_many({_key(p): entry for p, entry in fresh.items()}, KEEP_S)
+            store.forecasts.set_many({_key(p): entry for p, entry in fresh.items()}, KEEP_S)
             saved |= fresh
     return WeatherResult(
         forecasts={point: saved[point][1] for point in points},

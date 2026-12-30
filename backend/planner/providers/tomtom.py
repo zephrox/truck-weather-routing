@@ -39,6 +39,8 @@ class TomTom:
             "traffic": "true",
             "maxAlternatives": alternatives,
             "extendedRouteRepresentation": ["distance", "travelTime"],
+            # A long route is megabytes as a list of points, and a tenth of that encoded.
+            "routeRepresentation": "encodedPolyline",
         }
         if departure > datetime.now(departure.tzinfo):
             params["departAt"] = departure.isoformat(timespec="seconds")
@@ -94,16 +96,34 @@ def _error_code(response) -> str:
         return ""
 
 
+def _leg_points(leg: dict) -> np.ndarray:
+    """Rows of latitude and longitude."""
+    if encoded := leg.get("encodedPolyline"):
+        return decode_polyline(encoded, leg.get("encodedPolylinePrecision", 5))
+    return np.array([(p["latitude"], p["longitude"]) for p in leg["points"]])
+
+
+def decode_polyline(text: str, precision: int = 5) -> np.ndarray:
+    """The encoded polyline format: each step from the last point, in groups of five bits."""
+    chunks = np.frombuffer(text.encode("ascii"), dtype=np.uint8).astype(np.int64) - 63
+    ends = np.flatnonzero(chunks < 32)
+    starts = np.concatenate([[0], ends[:-1] + 1])
+    place = np.arange(len(chunks)) - np.repeat(starts, ends - starts + 1)
+    values = np.add.reduceat((chunks & 31) << (5 * place), starts)
+    steps = np.where(values & 1, ~(values >> 1), values >> 1)
+    return steps.reshape(-1, 2).cumsum(axis=0) / 10**precision
+
+
 def parse_route(route: dict) -> RouteLine:
-    points = [point for leg in route["legs"] for point in leg["points"]]
+    lat, lon = np.concatenate([_leg_points(leg) for leg in route["legs"]]).T
     progress = route["progress"]
     index = np.array([p["pointIndex"] for p in progress])
-    every = np.arange(len(points))
+    every = np.arange(len(lat))
     meters = np.interp(every, index, [p["distanceInMeters"] for p in progress])
     seconds = np.interp(every, index, [p["travelTimeInSeconds"] for p in progress])
     return RouteLine(
-        lat=np.array([p["latitude"] for p in points]),
-        lon=np.array([p["longitude"] for p in points]),
+        lat=lat,
+        lon=lon,
         miles=meters / METERS_PER_MILE,
         seconds=seconds,
     )

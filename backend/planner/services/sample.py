@@ -20,17 +20,10 @@ ROUTES_FILE = Path(__file__).resolve().parent.parent / "data" / "sample_routes.j
 LOAD_LB = 42_000
 
 
-class SampleRoutes:
-    """The three saved routes, whatever is asked."""
-
-    def routes(self, *_args, **_kwargs) -> list[RouteLine]:
-        return load_routes()
-
-
 @lru_cache(maxsize=1)
 def load_routes() -> list[RouteLine]:
     routes = json.loads(ROUTES_FILE.read_text())
-    return [_line(route) for route in routes]
+    return sorted((_line(route) for route in routes), key=lambda line: line.duration_s)
 
 
 def _line(route: dict) -> RouteLine:
@@ -84,4 +77,5 @@ def sample_trip() -> Trip:
 
 def build_sample_plan() -> Plan:
     trip = sample_trip()
-    return build_plan(trip, SampleRoutes(), SampleStorm(trip.departure.timestamp()), sample=True)
+    storm = SampleStorm(trip.departure.timestamp())
+    return build_plan(trip, None, storm, sample_lines=load_routes())
