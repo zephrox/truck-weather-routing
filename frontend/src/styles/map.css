@@ -1,0 +1,279 @@
+.map {
+  position: absolute;
+  inset: 0;
+  background: var(--map-land);
+}
+
+/* The map library sets its own position, so the canvas is sized instead of pinned. */
+.map-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.sample-label {
+  position: absolute;
+  z-index: 1;
+  top: 16px;
+  right: 16px;
+  padding: 7px 12px;
+  border-radius: var(--radius-control);
+  background: var(--text);
+  color: var(--ground);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.place-marker {
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.place-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--ground);
+  border: 3px solid var(--text);
+}
+
+.place-name {
+  position: absolute;
+  top: calc(100% + 3px);
+  font-size: var(--text-lg);
+  font-weight: 700;
+  white-space: nowrap;
+  -webkit-text-stroke: 5px var(--map-land);
+  paint-order: stroke fill;
+}
+
+/* The marker boxes are 44px so they can be pressed; only the middle is drawn. */
+.route-letter {
+  position: relative;
+  z-index: 0;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-weight: 700;
+}
+
+.route-letter::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1.5px solid var(--text);
+  z-index: -1;
+  transition: background-color var(--quick);
+}
+
+.route-letter:hover::before {
+  background: var(--panel-raised);
+}
+
+.route-letter[aria-pressed="true"] {
+  color: var(--on-accent);
+}
+
+.route-letter[aria-pressed="true"]::before {
+  background: var(--accent);
+  border-color: var(--ground);
+}
+
+.weather-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 2px solid var(--ground);
+  border-radius: 7px;
+  color: var(--ground);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Extends the touch target past the visible chip. */
+.weather-chip::after {
+  content: "";
+  position: absolute;
+  inset: -8px -2px;
+}
+
+.weather-chip:hover {
+  border-color: var(--text);
+}
+
+.truck-marker {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 3px solid var(--ground);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.map .maplibregl-map {
+  font: inherit;
+}
+
+/* The library's stylesheet loads after this one, so its parts are addressed through .map. */
+.map .maplibregl-popup {
+  z-index: 2;
+}
+
+.map .maplibregl-popup-content {
+  padding: 16px 18px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-panel);
+  box-shadow: 0 10px 28px rgb(3 9 17 / 0.5);
+}
+
+.map .maplibregl-popup-anchor-top .maplibregl-popup-tip,
+.map .maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+.map .maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
+  border-bottom-color: var(--line-strong);
+}
+
+.map .maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
+.map .maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
+.map .maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip {
+  border-top-color: var(--line-strong);
+}
+
+.map .maplibregl-popup-anchor-left .maplibregl-popup-tip {
+  border-right-color: var(--line-strong);
+}
+
+.map .maplibregl-popup-anchor-right .maplibregl-popup-tip {
+  border-left-color: var(--line-strong);
+}
+
+.map .maplibregl-popup-close-button {
+  top: 4px;
+  right: 4px;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-control);
+  color: var(--text-quiet);
+  font-size: 1.25rem;
+}
+
+.map .maplibregl-popup-close-button:hover {
+  background: var(--panel-raised);
+  color: var(--text);
+}
+
+.map .maplibregl-ctrl-group {
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  box-shadow: none;
+}
+
+.map .maplibregl-ctrl-group button {
+  width: 40px;
+  height: 40px;
+}
+
+.map .maplibregl-ctrl-group button + button {
+  border-top-color: var(--line);
+}
+
+.map .maplibregl-ctrl-group button:not(:disabled):hover {
+  background: var(--panel-raised);
+}
+
+.map .maplibregl-ctrl button .maplibregl-ctrl-icon {
+  filter: invert(1) brightness(1.4);
+}
+
+.map .maplibregl-ctrl-attrib.maplibregl-compact {
+  background: var(--panel);
+  color: var(--text-quiet);
+}
+
+.map .maplibregl-ctrl-attrib a {
+  color: inherit;
+}
+
+.map .maplibregl-ctrl-attrib-button {
+  filter: invert(1);
+  background-color: transparent;
+}
+
+.checkpoint {
+  display: grid;
+  gap: 12px;
+  min-width: 226px;
+  font-size: var(--text-base);
+  line-height: 1.4;
+}
+
+.checkpoint h3 {
+  padding-right: 28px;
+  font-size: var(--text-lg);
+}
+
+.checkpoint header p {
+  margin-top: 2px;
+  color: var(--text-quiet);
+}
+
+.checkpoint-level {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+
+.level-tag {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 4px;
+  color: var(--ground);
+  font-weight: 700;
+}
+
+.checkpoint dl {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px 20px;
+  padding-top: 11px;
+  border-top: 1px solid var(--line);
+}
+
+.checkpoint dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.checkpoint dt {
+  color: var(--text-quiet);
+}
+
+@media (max-width: 759px) {
+  .weather-chip {
+    height: 27px;
+    padding: 0 8px;
+    font-size: var(--text-sm);
+  }
+
+  .place-name {
+    font-size: var(--text-base);
+  }
+}

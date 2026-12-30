@@ -1,0 +1,161 @@
+import { describe, expect, it } from "vitest";
+import { expandRuns } from "../map/heatmap";
+import type { Checkpoint, Level, Plan, Route, RouteId } from "../types";
+import { addHours, dayAndTime, duration, milesCell, wallClock } from "./format";
+import { interpolate, positionAtTime, sliceTrack, stretches } from "./track";
+import { causeText, verdictFor } from "./verdict";
+
+const track = {
+  coordinates: [
+    [-90, 41],
+    [-91, 41],
+    [-92, 40],
+  ] as [number, number][],
+  miles: [0, 50, 100],
+  seconds: [0, 3600, 9000],
+};
+
+function checkpoint(level: Level, start: number, end: number, more = {}): Checkpoint {
+  return {
+    mile: (start + end) / 2,
+    start_mile: start,
+    end_mile: end,
+    lat: 41,
+    lon: -91,
+    near: { label: "Omaha, NE", miles: 4 },
+    eta: "2027-01-04T14:07-06:00",
+    zone: "CST",
+    level,
+    cause: null,
+    raised_by_load: false,
+    wind_mph: 5,
+    gust_mph: 8,
+    rain_in_hr: 0,
+    snow_in_hr: 0,
+    ...more,
+  };
+}
+
+function route(id: RouteId, more: Partial<Route> = {}): Route {
+  return {
+    id,
+    via: [],
+    length_mi: 100,
+    duration_s: 9000,
+    arrival: "2027-01-04T22:25-07:00",
+    arrival_zone: "MST",
+    worst_level: "low",
+    miles_by_level: { low: 100, moderate: 0, high: 0, severe: 0, no_travel: 0, unknown: 0 },
+    average_risk: 0,
+    blocked: false,
+    lacks_data: false,
+    strong_gust_mph: null,
+    track,
+    checkpoints: [checkpoint("low", 0, 100)],
+    ...more,
+  };
+}
+
+function plan(recommendation: Partial<Plan["recommendation"]>, routes: Route[]): Plan {
+  return {
+    id: "x",
+    sample: false,
+    origin: { label: "Chicago, IL", lat: 41.9, lon: -87.6 },
+    destination: { label: "Denver, CO", lat: 39.7, lon: -105 },
+    departure: "2027-01-04T06:00:00-06:00",
+    departure_zone: "CST",
+    load_lb: 42000,
+    interval_mi: 25,
+    slider_hours: 48,
+    notices: [],
+    weather_updated_at: "2027-01-04T10:00:00+00:00",
+    recommendation: {
+      outcome: "recommended",
+      route_id: "B",
+      order: ["B", "A"],
+      decided_by: "severe_miles",
+      compared_with: "A",
+      ...recommendation,
+    },
+    routes,
+  };
+}
+
+describe("times", () => {
+  it("shows the time as written, whatever zone the browser is in", () => {
+    expect(dayAndTime(wallClock("2027-01-04T22:25-07:00"))).toBe("Mon 10:25 PM");
+    expect(dayAndTime(wallClock("2027-01-04T06:00:00-06:00"))).toBe("Mon 6:00 AM");
+  });
+  it("moves to the next day after midnight", () => {
+    expect(dayAndTime(addHours(wallClock("2027-01-04T20:00-06:00"), 8))).toBe("Tue 4:00 AM");
+  });
+  it("rounds minutes without ever showing 60", () => {
+    expect(duration(7199)).toBe("2 h");
+    expect(duration(62940)).toBe("17 h 29 min");
+  });
+});
+
+describe("route geometry", () => {
+  it("follows the drive time, not the distance", () => {
+    expect(interpolate(6300, track.seconds, track.miles)).toBe(75);
+    expect(positionAtTime(track, 1800)).toEqual([-90.5, 41]);
+    expect(positionAtTime(track, 99999)).toEqual([-92, 40]);
+  });
+  it("cuts a stretch exactly at its miles", () => {
+    expect(sliceTrack(track, 25, 75)).toEqual([
+      [-90.5, 41],
+      [-91, 41],
+      [-91.5, 40.5],
+    ]);
+  });
+  it("joins neighbours at the same level", () => {
+    const checkpoints = [
+      checkpoint("low", 0, 10),
+      checkpoint("low", 10, 30),
+      checkpoint("severe", 30, 60),
+      checkpoint("low", 60, 100),
+    ];
+    expect(stretches(route("A", { checkpoints }))).toEqual([
+      { level: "low", startMile: 0, endMile: 30 },
+      { level: "severe", startMile: 30, endMile: 60 },
+      { level: "low", startMile: 60, endMile: 100 },
+    ]);
+  });
+  it("unpacks heatmap cells", () => {
+    expect([...expandRuns([3, 2, 10, 3])]).toEqual([3, 4, 10, 11, 12]);
+  });
+});
+
+describe("wording", () => {
+  it("never shows a sliver of road as zero", () => {
+    expect(milesCell(0.2)).toBe("<1");
+    expect(milesCell(0)).toBe("0");
+  });
+  it("explains the choice against the fastest route", () => {
+    const fastest = route("A", {
+      miles_by_level: { low: 0, moderate: 0, high: 0, severe: 150, no_travel: 0, unknown: 0 },
+    });
+    const { title, reason } = verdictFor(plan({}, [fastest, route("B", { duration_s: 12900 })]));
+    expect(title).toBe("Take Route B");
+    expect(reason).toBe("No Severe miles, against 150 on Route A. Takes 1 h 5 min longer.");
+  });
+  it("names what blocks the trip", () => {
+    const block = checkpoint("no_travel", 0, 100, {
+      cause: "wind",
+      raised_by_load: true,
+      wind_mph: 47.2,
+    });
+    const verdict = verdictFor(
+      plan({ outcome: "do_not_depart", route_id: null, order: ["A"] }, [
+        route("A", { blocked: true, checkpoints: [block] }),
+      ]),
+    );
+    expect(verdict.title).toBe("Do not depart");
+    expect(verdict.detail).toBe(
+      "Route A is blocked at Mon 2:07 PM near Omaha, NE: 47 mph wind with a 42,000 lb load.",
+    );
+  });
+  it("does not call missing data safe", () => {
+    expect(causeText(checkpoint("unknown", 0, 1), 0)).toBe("No forecast here");
+  });
+});

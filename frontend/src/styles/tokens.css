@@ -1,0 +1,44 @@
+:root {
+  color-scheme: dark;
+
+  --ground: #0a1626;
+  --panel: #0f2136;
+  --panel-raised: #15304a;
+  --map-land: #15293f;
+  --line: #294059;
+  --line-strong: #56728e;
+
+  --text: #f1f6fa;
+  --text-quiet: #b9c9d7;
+
+  /* Used only for the main action and for what is selected or playing. */
+  --accent: #3fd9c8;
+  --accent-strong: #7ae8dc;
+  --on-accent: #0a1626;
+
+  /* Same values as src/lib/risk.ts, which the map needs in script. */
+  --risk-low: #3f938a;
+  --risk-moderate: #f2cf4a;
+  --risk-high: #f7913a;
+  --risk-severe: #f5484f;
+  --risk-no-travel: #dcb0ff;
+  --risk-unknown: #8496a8;
+
+  --font: Barlow, "Arial Nova", Arial, sans-serif;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.1875rem;
+  --text-xl: 2.125rem;
+
+  --radius-control: 6px;
+  --radius-panel: 10px;
+  --gutter: 24px;
+  --quick: 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (max-width: 759px) {
+  :root {
+    --gutter: 16px;
+    --text-xl: 1.875rem;
+  }
+}
